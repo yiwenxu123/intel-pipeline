@@ -431,11 +431,11 @@ class Store:
         row = self.conn.execute(
             """SELECT COUNT(*) as c FROM raw_items r
                WHERE (
-                   (datetime(r.published) >= ? AND r.published >= '2020-01-01')
-                   OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ?)
+                   r.fetched_at >= ?
+                   OR (datetime(r.published) >= ? AND r.published >= '2020-01-01')
                )
                AND r.id NOT IN (SELECT raw_id FROM scored_items WHERE domain = ?)""",
-            (cutoff_utc, cutoff_local, domain),
+            (cutoff_local, cutoff_utc, domain),
         ).fetchone()
         return row["c"] if row else 0
 
@@ -449,13 +449,13 @@ class Store:
         rows = self.conn.execute(
             """SELECT r.* FROM raw_items r
                WHERE (
-                   (datetime(r.published) >= ? AND r.published >= '2020-01-01')
-                   OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ?)
+                   r.fetched_at >= ?
+                   OR (datetime(r.published) >= ? AND r.published >= '2020-01-01')
                )
                AND r.id NOT IN (SELECT raw_id FROM scored_items WHERE domain = ?)
                ORDER BY COALESCE(r.published, r.fetched_at) DESC
                LIMIT ?""",
-            (cutoff_utc, cutoff_local, domain, limit),
+            (cutoff_local, cutoff_utc, domain, limit),
         ).fetchall()
         return [
             RawItem(

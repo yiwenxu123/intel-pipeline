@@ -165,7 +165,7 @@ run-job.bat backup      REM SQLite 在线备份 + 完整性校验
 
 ## 关键设计决策
 
-- **采集全量入库**，不做时间过滤；LLM 只筛最近 N 天未评分条目
+- **采集全量入库**，不做时间过滤；LLM 只筛最近 N 天抓取或发布、且尚未评分的条目；CLI `filter` 一次处理窗口内全部积压
 - **分类独立时间窗口**：`categories.yaml` 的 `freshness_days`，API 按此过滤
 - **日期验证**：无日期条目通过 `date_verifier.py` 从原文提取；仍无日期则保留但查询时用 `fetched_at` 容错
 - **单轮评分**：当前 `filter/pipeline.py` 直接批量评分（预筛 prompt 已加载但未调用）

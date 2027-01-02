@@ -108,7 +108,8 @@ def filter(window_days: int | None):
     reset_usage()
 
     with Store() as store:
-        items = store.get_unscored_items(domain.name, window)
+        unscored_total = store.get_unscored_count(domain.name, window)
+        items = store.get_unscored_items(domain.name, window, limit=max(unscored_total, 1))
 
         if not items:
             store.record_scoring_result(domain.name, "empty")

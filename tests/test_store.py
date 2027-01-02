@@ -212,6 +212,21 @@ def test_business_day_filter_and_available_dates(store):
     assert dates[0]["date"] == "2027-01-01"
 
 
+def test_unscored_includes_recently_fetched_old_published_item(store):
+    from datetime import datetime, timezone
+    from engine.timeutil import local_naive_now
+
+    raw = _make_raw(
+        url="https://example.com/old-published-new-fetch",
+        published=datetime(2026, 12, 20, 0, 0, tzinfo=timezone.utc),
+        fetched_at=local_naive_now(),
+    )
+    store.save_raw(raw)
+    assert store.get_unscored_count("test-domain", window_days=3) == 1
+    items = store.get_unscored_items("test-domain", window_days=3, limit=10)
+    assert [i.url for i in items] == [raw.url]
+
+
 # ── 上下文管理器 ──
 
 def test_context_manager(tmp_path):
