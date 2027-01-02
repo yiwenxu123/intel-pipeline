@@ -55,13 +55,16 @@ copy .env.example .env
 run.bat pipe
 ```
 
+Windows 生产由任务计划程序调用统一执行器：`run-job.bat hourly|pipe|freshness|evolve|backup`。
+任务表、日志位置、告警与数据恢复步骤见 [docs/OPERATIONS_SOP.md](docs/OPERATIONS_SOP.md)。
+
 ## 命令
 
 ```bash
 # 采集（全量入库）
 python -m engine.cli -d elderly-care fetch
 
-# 筛选（最近 3 天未评分条目）
+# 筛选（窗口由 INTEL_SCORE_WINDOW_DAYS 控制，默认 14；--window-days N 可临时覆盖）
 python -m engine.cli -d elderly-care filter
 
 # 生成日报
@@ -71,7 +74,7 @@ python -m engine.cli -d elderly-care report
 python -m engine.cli -d elderly-care pipe
 
 # 启动 API
-python -m engine.cli -d elderly-care api
+python -m engine.cli -d elderly-care api   # 生产默认 0.0.0.0:8900；写接口需 INTEL_API_TOKEN
 
 # 生成 Dashboard
 run.bat dashboard
@@ -80,6 +83,7 @@ run.bat dashboard
 ## 当前执行计划
 
 - [2026 Q4 优化执行计划](docs/EXECUTION_PLAN_2026Q4.md) — 当前唯一执行口径
+- [运营 SOP](docs/OPERATIONS_SOP.md) — Windows 生产任务、日志、备份与恢复
 
 ## Agent 接入
 

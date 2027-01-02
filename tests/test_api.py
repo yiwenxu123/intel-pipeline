@@ -16,9 +16,10 @@ def client(tmp_path, monkeypatch):
     import engine.config as cfg
     original_db = cfg.settings.db_path
     original_root = cfg.settings.project_root
+    original_token = cfg.settings.api_token
     cfg.settings.db_path = str(tmp_path / "test.db")
     cfg.settings.project_root = tmp_path
-    cfg.settings.api_token = ""  # 集成测试默认关闭写鉴权（见 test_api_auth.py）
+    cfg.settings.api_token = "test-token"  # 写操作需要 Bearer Token（见 test_api_auth.py）
 
     # 创建最小领域配置
     domain_dir = tmp_path / "domains" / "test-domain"
@@ -56,6 +57,7 @@ def client(tmp_path, monkeypatch):
 
     cfg.settings.db_path = original_db
     cfg.settings.project_root = original_root
+    cfg.settings.api_token = original_token
     api_mod.store = None
     api_mod._domain_source_map.clear()
 
@@ -227,7 +229,10 @@ def test_feedback_submit_and_stats(client):
     target = next(i for i in items if i["score"] == 8.0)
 
     # 提交反馈
-    r = client.post(f"/api/items/feedback?raw_id={target['raw_id']}&domain=test-domain&corrected_score=9.0&reason=偏低了")
+    r = client.post(
+        f"/api/items/feedback?raw_id={target['raw_id']}&domain=test-domain&corrected_score=9.0&reason=偏低了",
+        headers={"Authorization": "Bearer test-token"},
+    )
     assert r.status_code == 200
     data = r.json()
     assert data["success"] is True

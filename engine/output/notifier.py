@@ -7,6 +7,7 @@ import logging
 import httpx
 
 from engine.config import settings
+from engine.timeutil import business_today
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,7 @@ def notify_report(
     if not webhook_url:
         return False
 
-    from datetime import datetime
-    date = datetime.now().strftime("%Y-%m-%d")
+    date = business_today().isoformat()
 
     display_name = DOMAIN_NAMES.get(domain_name, domain_name)
     total = stats.get("total_fetched", 0)
@@ -229,6 +229,15 @@ def notify_freshness(domain_name: str, result: dict) -> bool:
         lines.append(f"**pipe 错误**：{result['pipe_error']}")
     if result.get("fetch_errors"):
         lines.append(f"**采集失败信源**：{result['fetch_errors']} 个")
+    if result.get("last_scoring_status"):
+        lines.append(
+            f"**最近评分**：{result['last_scoring_status']}"
+            f"（连续失败 {result.get('consecutive_scoring_failures', 0)} 次）"
+        )
+    if result.get("last_scoring_error"):
+        lines.append(f"**评分错误**：{result['last_scoring_error']}")
+    if result.get("last_export_at"):
+        lines.append(f"**最近导出**：{result['last_export_at']}（{result.get('last_export_count')} 条）")
     lines.append("")
     lines.append("**问题**：")
     for problem in result.get("problems", []):
@@ -237,3 +246,28 @@ def notify_freshness(domain_name: str, result: dict) -> bool:
     lines.append("请检查 Windows 任务计划、采集日志或运行 `python -m engine.cli -d %s fetch`。" % domain_name)
     return send_webhook(webhook_url, title, "\n".join(lines))
 
+
+def notify_job_failure(
+    *,
+    job: str,
+    step: str,
+    exit_code: int,
+    log_path: str,
+    domain: str = "",
+) -> bool:
+    """任务执行器失败告警（不掩盖调用方退出码）。"""
+    webhook_url = settings.notify_webhook
+    if not webhook_url:
+        return False
+    display_name = DOMAIN_NAMES.get(domain, domain or "情报")
+    title = f"⚠️ {display_name}情报任务失败"
+    lines = [
+        f"**任务**：{job}",
+        f"**失败步骤**：{step}",
+        f"**退出码**：{exit_code}",
+        f"**日志**：{log_path}",
+        f"**时间**：{business_today().isoformat()}",
+        "",
+        "请检查日志并确认 LLM 凭证、任务配置或数据状态。",
+    ]
+    return send_webhook(webhook_url, title, "\n".join(lines))

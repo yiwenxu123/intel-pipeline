@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from engine.config import settings
 from engine.output.auth import verify_write_token
 from engine.store import Store
+from engine.timeutil import business_now, business_today
 
 app = FastAPI(
     title="Intel Pipeline API",
@@ -112,7 +113,7 @@ def get_items(
     # 全局 days 覆盖
     global_since = None
     if days is not None:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        cutoff = business_now() - timedelta(days=days)
         global_since = cutoff.isoformat()
 
     if mode == "selected":
@@ -121,7 +122,7 @@ def get_items(
             published_since = global_since
             if not published_since and category and not since:
                 cat_days = cat_freshness.get(category, 7)
-                cutoff = datetime.now(timezone.utc) - timedelta(days=cat_days)
+                cutoff = business_now() - timedelta(days=cat_days)
                 published_since = cutoff.isoformat()
             items = s.get_selected(
                 domain=domain, since=since, category=category,
@@ -133,7 +134,7 @@ def get_items(
             all_items = []
             seen_ids = set()
             for cat_id, cat_days in cat_freshness.items():
-                cutoff = datetime.now(timezone.utc) - timedelta(days=cat_days)
+                cutoff = business_now() - timedelta(days=cat_days)
                 cat_items = s.get_selected(
                     domain=domain, category=cat_id,
                     take=take, min_score=min_score,
@@ -434,8 +435,8 @@ def enable_source(source_id: str, domain: str = Query(default="elderly-care")):
 
 
 _DOMAIN_LABELS = {
-    "elderly-care": {"name": "银发产业", "port": 8901},
-    "china-africa": {"name": "中非经贸", "port": 8900},
+    "elderly-care": {"name": "银发产业"},
+    "china-africa": {"name": "中非经贸"},
 }
 
 
@@ -443,7 +444,7 @@ _DOMAIN_LABELS = {
 def api_overview():
     """多领域总览：今日精选、周趋势、LLM 成本。"""
     domains_dir = settings.project_root / "domains"
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = business_today().isoformat()
     cards = []
 
     for domain_dir in sorted(domains_dir.iterdir()):
@@ -452,13 +453,14 @@ def api_overview():
         domain = domain_dir.name
         if settings.is_domain_paused(domain):
             continue
-        meta = _DOMAIN_LABELS.get(domain, {"name": domain, "port": settings.api_port})
+        meta = _DOMAIN_LABELS.get(domain, {"name": domain})
+        port = settings.api_port
         db_path = settings.project_root / f"data/intel-{domain}.db"
         if not db_path.exists():
             cards.append({
                 "domain": domain,
                 "name": meta["name"],
-                "port": meta["port"],
+                "port": port,
                 "today_selected": 0,
                 "total_selected": 0,
                 "narrative": "",
@@ -486,7 +488,7 @@ def api_overview():
             cards.append({
                 "domain": domain,
                 "name": meta["name"],
-                "port": meta["port"],
+                "port": port,
                 "today_selected": today_row["c"] if today_row else 0,
                 "total_selected": sel,
                 "last_fetch_time": stats.get("last_fetch_time"),
@@ -510,7 +512,7 @@ def export_items(
 ):
     """导出精选列表（Markdown 或 JSON）。"""
     s = get_store()
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    cutoff = (business_now() - timedelta(days=days)).isoformat()
     items = s.get_selected(domain, since=cutoff, take=200, min_score=min_score)
     src_map = _get_source_map(domain)
     for item in items:
@@ -522,7 +524,7 @@ def export_items(
     lines = [
         f"# {domain} 精选情报导出",
         "",
-        f"- 导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        f"- 导出时间：{business_now().strftime('%Y-%m-%d %H:%M')}",
         f"- 范围：最近 {days} 天，≥{min_score} 分，共 {len(items)} 条",
         "",
     ]
@@ -538,7 +540,7 @@ def export_items(
             "",
         ])
     content = "\n".join(lines)
-    filename = f"export-{domain}-{datetime.now().strftime('%Y%m%d')}.md"
+    filename = f"export-{domain}-{business_today().strftime('%Y%m%d')}.md"
     return Response(
         content=content,
         media_type="text/markdown; charset=utf-8",
@@ -630,7 +632,7 @@ def rss_all(domain: str = Query(default="elderly-care")):
 @app.get("/rss/daily", response_class=Response)
 def rss_daily(domain: str = Query(default="elderly-care")):
     """RSS Feed：今日日报。"""
-    date = datetime.now().strftime("%Y-%m-%d")
+    date = business_today().isoformat()
     json_path = settings.project_root / settings.report_dir / f"{date}-{domain}.json"
     if not json_path.exists():
         items = get_store().get_selected(domain, take=50, min_score=5.5)
@@ -642,7 +644,6 @@ def rss_daily(domain: str = Query(default="elderly-care")):
 
 def _build_rss(title: str, description: str, items: list[dict], domain: str) -> Response:
     """构建 RSS 2.0 XML。"""
-    from datetime import timezone
     now = datetime.now(timezone.utc)
     now_rfc = now.strftime("%a, %d %b %Y %H:%M:%S +0000")
 

@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from ruamel.yaml import YAML
 
 from engine.config import settings
 from engine.models import SourceType, SOURCE_TYPE_CONFIG
 from engine.store import Store
+from engine.timeutil import business_today
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def record_daily_metrics(domain: str, date: str | None = None) -> list[dict]:
             row = store.conn.execute(
                 "SELECT DATE(fetched_at) as d FROM raw_items ORDER BY fetched_at DESC LIMIT 1"
             ).fetchone()
-            date = row["d"] if row else datetime.now().strftime("%Y-%m-%d")
+            date = row["d"] if row else business_today().isoformat()
     with Store() as store:
         # 各信源当日采集数
         fetched = store.conn.execute(
@@ -86,7 +87,7 @@ def detect_degradation(domain: str) -> list[dict]:
     根据信源类型使用不同的评估标准。
     跳过已确认的信源。
     """
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=DEGRADATION_WINDOW_DAYS)).strftime("%Y-%m-%d")
+    cutoff = (business_today() - timedelta(days=DEGRADATION_WINDOW_DAYS)).isoformat()
     degraded = []
 
     # 加载领域配置，获取信源类型和确认状态
@@ -316,11 +317,17 @@ def run_lifecycle_check(domain: str) -> dict:
     result["degraded"] = detect_degradation(domain)
 
     # 3. 执行降级
-    if result["degraded"]:
+    if result["degraded"] and settings.auto_degrade_enabled:
         result["disabled"] = apply_degradation(domain, result["degraded"])
         if result["disabled"]:
             # 4. 通知
             _notify_degradation(domain, result["degraded"], result["disabled"])
+    elif result["degraded"]:
+        candidates = ", ".join(item["source_id"] for item in result["degraded"])
+        logger.warning(
+            "[%s] 检测到降级候选（自动降级已关闭，未修改 sources.yaml，需人工确认）: %s",
+            domain, candidates,
+        )
 
     return result
 
@@ -333,7 +340,7 @@ def _notify_degradation(domain: str, degraded: list[dict], disabled: list[str]):
     try:
         from engine.output.notifier import send_webhook, DOMAIN_NAMES
         display_name = DOMAIN_NAMES.get(domain, domain)
-        date = datetime.now().strftime("%Y-%m-%d")
+        date = business_today().isoformat()
 
         title = f"⚠️ {display_name}信源降级通知 | {date}"
         lines = [

@@ -83,6 +83,7 @@ def enrich_briefings(
     items: list[ScoredItem],
     domain: DomainConfig,
     store=None,
+    failure_counter: list[int] | None = None,
 ) -> list[ScoredItem]:
     """对精选条目补全文并生成简报字段。"""
     if not settings.briefing_enabled:
@@ -107,7 +108,10 @@ def enrich_briefings(
             try:
                 items[idx] = future.result()
             except Exception as e:
+                if failure_counter is not None:
+                    failure_counter[0] += 1
                 logger.warning(f"简报提炼失败 [{items[idx].raw.title[:30]}]: {e}")
 
-    logger.info(f"简报提炼完成：{len(selected_idx)} 条精选")
+    failed = failure_counter[0] if failure_counter is not None else 0
+    logger.info(f"简报提炼完成：{len(selected_idx)} 条精选（降级 {failed} 条）")
     return items

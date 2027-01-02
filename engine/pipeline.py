@@ -9,13 +9,13 @@ from __future__ import annotations
 import json as _json
 import logging
 import time
-from datetime import datetime, timedelta, timezone
 
 from engine.config import settings
 from engine.domain import DomainConfig
 from engine.fetcher.runner import fetch_all
 from engine.models import RawItem, ScoredItem, FetchResult, FilterResult
 from engine.store import Store
+from engine.timeutil import business_yesterday, local_day_bounds_naive, local_today_str
 
 logger = logging.getLogger(__name__)
 
@@ -64,14 +64,14 @@ def run_full_pipeline(domain: DomainConfig, notify: bool = True, max_items: int 
 
         # ── 2. 筛选 ──
         filter_start = time.time()
+        from engine.filter.llm_client import get_usage, reset_usage
+        reset_usage()
         try:
             items = store.get_unscored_items(domain.name, settings.score_window_days, max_items)
 
             if items:
-                from engine.filter.llm_client import reset_usage, get_usage
                 from engine.filter.runner import filter_and_score
 
-                reset_usage()
                 unscored_total = store.get_unscored_count(domain.name, settings.score_window_days)
                 if unscored_total >= settings.unscored_warn_threshold:
                     logger.info(f"[{domain.name}] 待评分积压 {unscored_total} 条")
@@ -87,16 +87,32 @@ def run_full_pipeline(domain: DomainConfig, notify: bool = True, max_items: int 
                     store.save_llm_usage(
                         domain.name, usage["calls"], usage["input_tokens"],
                         usage["output_tokens"], filter_duration, len(scored),
+                        failed_calls=usage.get("failed_calls", 0),
                     )
                 except Exception as e:
                     logger.warning(f"[{domain.name}] LLM 用量持久化失败: {e}")
+                store.record_scoring_result(domain.name, "ok")
                 logger.info(f"[{domain.name}] 筛选完成: {len(scored)}/{len(items)} 条")
             else:
+                store.record_scoring_result(domain.name, "empty")
                 logger.info(f"[{domain.name}] 无待筛选条目")
         except Exception as e:
             logger.error(f"[{domain.name}] 筛选阶段失败: {e}")
             result.error = f"筛选失败: {e}"
             result.duration_seconds = time.time() - start
+            usage = get_usage()
+            try:
+                store.record_scoring_result(domain.name, "failed", str(e))
+            except Exception as state_err:
+                logger.warning(f"[{domain.name}] 评分状态记录失败: {state_err}")
+            try:
+                store.save_llm_usage(
+                    domain.name, usage["calls"], usage["input_tokens"],
+                    usage["output_tokens"], time.time() - filter_start, 0,
+                    failed_calls=usage.get("failed_calls", 0),
+                )
+            except Exception as usage_err:
+                logger.warning(f"[{domain.name}] 失败用量持久化失败: {usage_err}")
             _record_pipe_run(domain.name, result, store)
             _maybe_pipe_alert(domain.name, result)
             return result
@@ -104,8 +120,8 @@ def run_full_pipeline(domain: DomainConfig, notify: bool = True, max_items: int 
         # ── 3. 日报（只包含昨日的条目） ──
         try:
             from engine.output.report import generate_report, save_report, compute_trend_text
-            yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
-            rows = store.get_selected(domain.name, take=100, min_score=5.5, published_date=yesterday)
+            report_date = business_yesterday()
+            rows = store.get_selected(domain.name, take=100, min_score=5.5, published_date=report_date.isoformat())
             if rows:
                 items = []
                 for r in rows:
@@ -133,7 +149,7 @@ def run_full_pipeline(domain: DomainConfig, notify: bool = True, max_items: int 
                 stats = store.get_stats(domain.name)
                 trend_text = compute_trend_text(store, domain.name)
                 report = generate_report(items, domain, total_fetched=stats.get("total_fetched", 0),
-                                         trend_text=trend_text)
+                                         trend_text=trend_text, date=report_date.isoformat())
                 md_path, json_path = save_report(report)
                 result.report_path = str(md_path)
                 logger.info(f"[{domain.name}] 日报已生成: {md_path}")
@@ -141,6 +157,7 @@ def run_full_pipeline(domain: DomainConfig, notify: bool = True, max_items: int 
                 logger.info(f"[{domain.name}] 无精选条目，跳过日报")
         except Exception as e:
             logger.error(f"[{domain.name}] 日报阶段失败: {e}")
+            result.error = f"日报失败: {e}"
 
         # ── 4. 生命周期检查（信源度量 + 自动降级） ──
         try:
@@ -268,9 +285,8 @@ def _maybe_unscored_warning(domain_name: str, store: Store) -> None:
 def _record_daily_snapshot(domain_name: str, store: Store) -> None:
     """写入当日统计快照（采集/精选/分类分布）。"""
     try:
-        today = datetime.now().strftime("%Y-%m-%d")
-        today_start = f"{today}T00:00:00"
-        today_end = f"{today}T23:59:59"
+        today = local_today_str()
+        today_start, today_end = local_day_bounds_naive(today)
         fetched = store.conn.execute(
             "SELECT COUNT(*) as c FROM raw_items WHERE fetched_at >= ? AND fetched_at < ?",
             (today_start, today_end),

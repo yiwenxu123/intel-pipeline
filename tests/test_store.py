@@ -127,12 +127,12 @@ def test_get_selected_by_query(store):
 # ── get_stats ──
 
 def test_get_stats(store):
-    from datetime import datetime
+    from engine.timeutil import business_today
     raw = _make_raw()
     rid = store.save_raw(raw)
     store.save_scored(rid, "test-domain", _make_scored(raw, score=7.0))
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = business_today().isoformat()
     stats = store.get_stats("test-domain", date=today)
     assert stats["total_fetched"] >= 1
     assert stats["selected"] >= 1
@@ -151,6 +151,8 @@ def test_get_stats_extended_fields(store):
     assert stats["db_size_mb"] >= 0
     assert stats["last_pipe_duration"] == 12.5
     assert stats["last_fetch_errors"] == 1
+    assert stats["last_scoring_status"] is None
+    assert stats["consecutive_scoring_failures"] == 0
 
 
 def test_get_selected_includes_full_text(store):
@@ -173,6 +175,43 @@ def test_save_pipe_run(store):
     assert last["fetch_new"] == 10
 
 
+def test_scoring_state_lifecycle(store):
+    assert store.get_scoring_state("test-domain") is None
+    store.record_scoring_result("test-domain", "failed", "LLM 400 InvalidSubscription")
+    state = store.get_scoring_state("test-domain")
+    assert state is not None
+    assert state["last_status"] == "failed"
+    assert state["consecutive_failures"] == 1
+    assert state["last_success_at"] is None
+    store.record_scoring_result("test-domain", "failed", "again")
+    assert store.get_scoring_state("test-domain")["consecutive_failures"] == 2
+    store.record_scoring_result("test-domain", "ok")
+    state = store.get_scoring_state("test-domain")
+    assert state["last_status"] == "ok"
+    assert state["consecutive_failures"] == 0
+    assert state["last_error"] == ""
+    assert state["last_success_at"] is not None
+    store.record_scoring_result("test-domain", "empty")
+    state = store.get_scoring_state("test-domain")
+    assert state["last_status"] == "empty"
+    assert state["last_success_at"] is not None
+
+
+def test_business_day_filter_and_available_dates(store):
+    from datetime import datetime, timezone
+
+    raw = _make_raw(
+        url="https://example.com/business-day",
+        published=datetime(2026, 12, 31, 16, 30, tzinfo=timezone.utc),
+    )
+    rid = store.save_raw(raw)
+    store.save_scored(rid, "test-domain", _make_scored(raw, score=8.0))
+    assert len(store.get_selected("test-domain", published_date="2027-01-01")) == 1
+    assert len(store.get_selected("test-domain", published_date="2026-12-31")) == 0
+    dates = store.get_available_dates("test-domain")
+    assert dates[0]["date"] == "2027-01-01"
+
+
 # ── 上下文管理器 ──
 
 def test_context_manager(tmp_path):
@@ -185,7 +224,6 @@ def test_context_manager(tmp_path):
         with Store(db_path) as s:
             assert s.conn is not None
         # 连接已关闭，后续操作应失败
-        import sqlite3
         try:
             s.conn.execute("SELECT 1")
             assert False, "连接应该已关闭"

@@ -4,6 +4,7 @@
 
 ## 变更记录 (Changelog)
 
+- **2027-01-02**：评分 fail-fast（LLM 失败不写占位分）；评分状态/健康检查/导出新鲜度；统一 `job_runner` 与计划任务；业务时区日报；写接口 Token 必填；自动降级默认只记录候选
 - **2026-06-11**：init-architect 增量扫描 — 补齐 `full_text_fetcher`、全文提取管道阶段、fetcher/evolution 测试覆盖；修正 china-africa `keywords.yaml`/`freshness_days`、elderly-care 7 分类
 - **2026-06-10**：init-architect 自适应初始化 — 新增模块结构图、模块索引表、子模块 CLAUDE.md（engine/*、domains/*）、`.claude/index.json`
 
@@ -11,7 +12,7 @@
 
 ## 项目愿景
 
-**Intel Pipeline** 是一个多领域可插拔的情报采集、筛选、展示引擎。引擎代码（`engine/`）完全领域无关；业务语义通过 `domains/<name>/` 配置注入。当前支持 **elderly-care**（银发产业）和 **china-africa**（中非经贸）。
+**Intel Pipeline** 是一个多领域可插拔的情报采集、筛选、展示引擎。引擎代码（`engine/`）完全领域无关；业务语义通过 `domains/<name>/` 配置注入。当前生产领域为 **elderly-care**（银发产业）；**china-africa** 已归档为领域模板。
 
 ## 架构总览
 
@@ -39,7 +40,7 @@ sources.yaml → [Fetcher] → SQLite(raw_items) → [LLM Filter] → SQLite(sco
 | Web | FastAPI + Uvicorn |
 | CLI | Click + Rich |
 | 采集 | httpx, feedparser, BeautifulSoup4 |
-| 调度 | APScheduler（`scripts/scheduler.py`） |
+| 调度 | Windows 任务计划 + `engine.ops.job_runner`（生产）；APScheduler 仅作本地开发遗留 |
 | 测试 | pytest + ruff |
 
 ### 关键目录
@@ -110,9 +111,9 @@ python -m engine.cli -d elderly-care pipe
 
 # 单步
 python -m engine.cli -d elderly-care fetch
-python -m engine.cli -d elderly-care filter
+python -m engine.cli -d elderly-care filter   # 失败时非零退出且不写占位评分；--window-days N 可覆盖窗口
 python -m engine.cli -d elderly-care report
-python -m engine.cli -d elderly-care api          # 默认 8900；多领域见 scripts/start.sh（elderly-care→8901, china-africa→8900）
+python -m engine.cli -d elderly-care api          # 当前生产 elderly-care 监听 8900
 
 # 进化分析
 python -m engine.cli -d elderly-care evolve all
@@ -121,15 +122,28 @@ python -m engine.cli -d elderly-care evolve all
 pytest tests/ -v
 ```
 
+Windows 生产（由任务计划程序调用，见 `docs/OPERATIONS_SOP.md`）：
+
+```batch
+run-job.bat hourly      REM fetch -> filter -> export-intel，失败即停
+run-job.bat pipe        REM pipe -> export-intel（含日报）
+run-job.bat freshness   REM 采集/评分/导出/积压健康检查 --notify
+run-job.bat evolve
+run-job.bat backup      REM SQLite 在线备份 + 完整性校验
+```
+
 ## 环境配置
 
 `.env` 文件（前缀 `INTEL_`）：
 - `INTEL_LLM_BASE_URL` / `INTEL_LLM_API_KEY` — LLM API
-- `INTEL_LLM_PRE_FILTER_MODEL` / `INTEL_LLM_SCORING_MODEL`
+ - `INTEL_LLM_SCORING_MODEL` — 需与金标评测使用的模型一致；模型/凭证失效时评分失败即停
 - `INTEL_DOMAIN` — 默认领域
 - `INTEL_DB_PATH` — SQLite 路径（默认 `data/intel-{domain}.db`）
-- `INTEL_SCORE_WINDOW_DAYS` — LLM 筛选窗口（默认 7）
-- `INTEL_NOTIFY_WEBHOOK` — 飞书/企微推送
+ - `INTEL_SCORE_WINDOW_DAYS` — LLM 筛选窗口（默认 14）
+ - `INTEL_NOTIFY_WEBHOOK` — 飞书/企微任务/健康告警
+ - `INTEL_API_TOKEN` — 写接口必需；未配置时 POST 返回 503
+ - `INTEL_TIMEZONE` — 业务时区（默认 `Asia/Shanghai`）
+ - `INTEL_EXPORT_MAX_AGE_HOURS`（默认 2）/ `INTEL_JOB_LOG_RETENTION_DAYS`（默认 30）/ `INTEL_AUTO_DEGRADE_ENABLED`（默认 false）
 
 ## 测试策略
 
@@ -155,8 +169,11 @@ pytest tests/ -v
 - **分类独立时间窗口**：`categories.yaml` 的 `freshness_days`，API 按此过滤
 - **日期验证**：无日期条目通过 `date_verifier.py` 从原文提取；仍无日期则保留但查询时用 `fetched_at` 容错
 - **单轮评分**：当前 `filter/pipeline.py` 直接批量评分（预筛 prompt 已加载但未调用）
-- **全文提取**：`pipe` 对 score≥6 条目并发抓取原文正文，写入 `raw_items.full_text`；`RawItem.best_content` 优先返回全文
-- **多领域 API 端口**：`scripts/start.sh` 映射 china-africa→8900、elderly-care→8901
+ - **正文补全**：评分前对短正文条目抓取全文（`enrichment.py`），`RawItem.best_content` 优先返回全文
+ - **评分失败即停**：`chat()` 失败抛 `LLMError`，无效/缺失结果抛 `LLMResponseError`；不写 5.0/uncategorized 占位分；最近状态存 `scoring_state`
+ - **业务日期**：日报、通知、今日统计按 `INTEL_TIMEZONE`；`published_date` 过滤按业务日 UTC 区间，不再使用 UTC “昨日”与本地文件名混用
+ - **运维安全**：写接口必须配置 `INTEL_API_TOKEN`；自动降级默认只记录候选；运行状态写入 DB 而非自动改写 `sources.yaml`
+ - **调度**：Windows 任务计划统一调用 `run-job.bat` → `engine.ops.job_runner`，每一步写日志并传播非零退出码；当前 API 端口统一为 8900
 
 ## API 端点
 
@@ -171,6 +188,7 @@ GET /rss/curated?domain=elderly-care
 GET /skill/{skill_name}/SKILL.md
 POST /api/sources/{id}/confirm|disable|enable
 ```
+写操作均需 `Authorization: Bearer <INTEL_API_TOKEN>`；未配置 Token 时返回 503。
 
 ## AI 使用指引
 
@@ -211,7 +229,7 @@ Mac 修改 → git push → GitHub → git pull → Windows
 
 ```bash
 # Mac 上修改并推送
-cd /Users/yiwenxu123/Projects/intel-pipeline
+cd ~/Projects/ai-agents/intel-pipeline
 git add -A && git commit -m "feat: xxx" && git push
 
 # Windows 上拉取

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
 from pathlib import Path
 
 from engine.config import settings
@@ -17,6 +16,7 @@ from engine.output.briefing_display import (
     item_takeaway,
 )
 from engine.store import Store
+from engine.timeutil import business_today
 
 
 def _category_top3(items: list[ScoredItem]) -> list[dict]:
@@ -62,7 +62,7 @@ def generate_report(scored: list[ScoredItem], domain: DomainConfig, total_fetche
         trend_text: 本周趋势一句话（如"本周精选 12 条，较上周 ↑ 20%"）。
         date: 日报日期 YYYY-MM-DD，留空自动设为今日。
     """
-    report_date = date or datetime.now().strftime("%Y-%m-%d")
+    report_date = date or business_today().isoformat()
     selected = [s for s in scored if s.score >= 5.5]
 
     report = DailyReport(
@@ -174,17 +174,17 @@ def save_report(report: DailyReport, output_dir: Path | None = None):
         score_emoji = "🔴" if item.score >= 8 else ("🟡" if item.score >= 6.5 else "🟢")
         takeaway = item_takeaway(item)
         review_lines.append(f"### {i}. {score_emoji} [{display_title}]({item.raw.url})")
-        review_lines.append(f"")
+        review_lines.append("")
         review_lines.append(f"- **评分**：{item.score:.1f} | **分类**：{item.category} | **信源**：{item.raw.source_id}")
         review_lines.append(f"- **摘要**：{item_lead(item)}")
         if takeaway:
             review_lines.append(f"- **价值**：{takeaway}")
-        review_lines.append(f"")
-        review_lines.append(f"**审阅**：[ ] 通过 ✅  [ ] 误报 ❌  [ ] 降级 ⬇️")
-        review_lines.append(f"")
-        review_lines.append(f"**补充点评**（可选）：")
-        review_lines.append(f"> _（这条信息对你有没有用？对谁特别有用？）_")
-        review_lines.append(f"")
+        review_lines.append("")
+        review_lines.append("**审阅**：[ ] 通过 ✅  [ ] 误报 ❌  [ ] 降级 ⬇️")
+        review_lines.append("")
+        review_lines.append("**补充点评**（可选）：")
+        review_lines.append("> _（这条信息对你有没有用？对谁特别有用？）_")
+        review_lines.append("")
         review_lines.append("---")
         review_lines.append("")
 

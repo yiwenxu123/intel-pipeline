@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 
 from engine.models import RawItem, ScoredItem
 from engine.ops.quality_metrics import compute_quality_metrics
-from engine.store import Store
 
 
 def test_compute_quality_metrics(store):

@@ -63,3 +63,20 @@ def test_post_feedback_with_token(auth_client):
 def test_api_config_shows_auth_required(auth_client):
     r = auth_client.get("/api/config")
     assert r.json()["auth_required"] is True
+
+
+def test_write_disabled_when_token_not_configured(auth_client, monkeypatch):
+    import engine.config as cfg
+
+    monkeypatch.setattr(cfg.settings, "api_token", "")
+    r = auth_client.post("/api/items/feedback?raw_id=1&domain=test-domain&corrected_score=5")
+    assert r.status_code == 503
+    assert "INTEL_API_TOKEN" in r.json()["detail"]
+
+
+def test_write_rejects_wrong_token(auth_client):
+    r = auth_client.post(
+        "/api/items/feedback?raw_id=1&domain=test-domain&corrected_score=5",
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert r.status_code == 401

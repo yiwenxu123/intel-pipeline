@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from engine.fetcher.rss_fetcher import fetch_rss
 from engine.fetcher.web_fetcher import fetch_web

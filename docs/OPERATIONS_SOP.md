@@ -1,113 +1,111 @@
-# Intel Pipeline 运营 SOP
+# Intel Pipeline 运营 SOP（Windows 生产）
 
-## 每日操作（5 分钟）
+> 2027-01-02 起：**Windows 是唯一自动调度生产机**，Mac 仅用于开发、测试与评测。健康检查以数据库评分状态、导出新鲜度和任务日志为准。
 
-1. **看 Dashboard**
-   - 银发产业（主产品）：`http://localhost:8901/?domain=elderly-care`
-   - 中非经贸：**默认已暂停自动采集**（`INTEL_PAUSED_DOMAINS=china-africa`）；需查看历史数据时手动 `start.sh china-africa` 或临时清空暂停配置
-   - 顶部统计栏：采集时间绿/黄/红指示；**红色「N 信源失败」**需当日处理
-   - 待评分：**≥100 条**标红（默认阈值 `INTEL_UNSCORED_WARN_THRESHOLD`），需运行 pipe 或缩小窗口
-   - 日报 Tab：浏览今日精选，确认内容质量
+## 1. 当前拓扑
 
-2. **检查飞书推送**
-   - 早间日报推送准时到达
-   - **管道告警**（采集失败 ≥3 信源或阶段失败）会单独推送，与日报无关
+| 项 | 值 |
+|---|---|
+| 项目目录 | `C:/Users/<WIN_USER>/Projects/intel-pipeline`（以实际部署为准） |
+| 领域 / API | `elderly-care`，`0.0.0.0:8900`（写接口需要 `INTEL_API_TOKEN`） |
+| 入口 | Windows 任务计划程序 → `run-job.bat <job>` → `python -m engine.ops.job_runner <job>` |
+| 数据库 | `data/intel-elderly-care.db`（SQLite WAL） |
+| 导出 | `data/intel-data.json`（仅成功链路更新） |
+| 日志 | `data/logs/jobs/<job>-<时间>.log` 与 `<job>-latest.json`；API：`data/api.log` |
+| 备份 | `data/backups/intel-elderly-care-<时间>.db` |
 
-3. **快速诊断**
-   ```bash
-   python -m engine.cli -d elderly-care report
-   python -m engine.cli -d elderly-care evolve lifecycle
-   # china-africa 暂停期间可跳过
-   ```
+## 2. 任务表
 
-## 每周操作（15 分钟）
+| 任务 | 时间 | job | 动作 |
+|---|---|---|---|
+| IntelPipeline-Hourly | 每小时 :20 | `hourly` | fetch → filter → export-intel；filter 失败不会继续 export |
+| IntelPipeline-Daily | 每天 01:00 | `pipe` | 完整 pipe（含日报）→ export-intel |
+| IntelPipeline-Freshness | 每天 08:00 | `freshness` | 检查采集/评分/导出/积压；异常推送 Webhook 并返回非 0 |
+| IntelPipeline-Backup | 每天 02:30 | `backup` | 在线备份 + `integrity_check` + 保留期清理 |
+| IntelPipeline-Evolve | 周一 02:00 | `evolve` | 只读进化分析（不会自动改关键词/评分） |
+| IntelPipeline-API-Boot | 开机延迟 15s | — | SYSTEM 启动 `scripts/win-api.bat`，日志写 `data/api.log` |
 
-1. **质量指标与验收**
-   ```bash
-   python -m engine.cli -d elderly-care quality-metrics
-   python -m engine.cli -d elderly-care quality-review --take 20 --days 7
-   ```
-   误报率 > 20% 须当周调整 `scoring.md` 或 `rule_prefilter.py`。
+4 个旧任务（Fetch-00 / Filter / NoonFetch / NoonFilter）已废弃，部署时删除。
 
-2. **运营周报**（scheduler 周一 9:00 自动生成，亦可手动）
-   ```bash
-   python -m engine.cli -d elderly-care ops weekly-report --notify
-   ```
+## 3. 每日检查（5 分钟）
 
-3. **运行进化分析**
-   ```bash
-   python -m engine.cli -d elderly-care evolve all
-   python -m engine.cli -d china-africa evolve all
-   ```
+1. 打开看板或本机请求 `http://127.0.0.1:8900/health`、`/api/stats?domain=elderly-care`；外部访问建议走 SSH 隧道。
+2. 看 `/api/stats`：`last_scoring_status` 必须为 `ok`（无新条目时可为 `empty`），`consecutive_scoring_failures` 为 0，`unscored_count` 不应长期增长，`sources_zero_selected` 不应扩大。
+3. 看最新任务摘要：`data/logs/jobs/*-latest.json`；失败或缺失时查同名 `.log`。
+4. 看导出：`data/intel-data.json` 的 `generated_at` 应新鲜、`count` 大于 0（安静日可能为 0，但需结合评分状态）。
+5. 告警：任务失败由 job runner 调用 `INTEL_NOTIFY_WEBHOOK` 推送；10 分钟无响应可在 Windows 查看任务 `LastTaskResult`。
 
-2. **处理健康 Tab**
-   - 最近采集 >24h → 检查 scheduler：`./scripts/status.sh`
-   - 待评分超阈值 → `python -m engine.cli -d <domain> pipe`（或调 `INTEL_SCORE_WINDOW_DAYS`）
-   - 低效信源 → 健康 Tab 禁用或确认
+## 4. 手动执行与排障
 
-3. **关键词 staging**
-   ```bash
-   python -m engine.cli -d elderly-care evolve keywords
-   ```
-   有暂存建议时运行 `pipe` 自动验证。
-
-## 备份
-
-```bash
-./scripts/backup.sh   # 数据库 + domains 配置
+```batch
+run-job.bat hourly
+run-job.bat pipe
+run-job.bat freshness
+run-job.bat backup
+run-job.bat evolve
 ```
 
-## API Token（写操作）
+也可在已激活 `.venv` 的项目根目录运行对应 `python -m engine.cli -d elderly-care ...`。批处理返回码直接反映失败，不要再手工顺序忽略错误。
 
-配置 `INTEL_API_TOKEN` 后，Dashboard 反馈需在浏览器控制台设置一次：
+| 症状 | 处理 |
+|---|---|
+| 评分失败（`scoring_state.last_status=failed`） | 查看 `data/logs/jobs/hourly-*.log` 的安全错误摘要（如 `HTTP 400 InvalidSubscription`）；修复 LLM 订阅/Key/模型配置；在未恢复前不要手工绕过 filter 写评分 |
+| `intel-data.json` 过期或缺失 | 运行 `run-job.bat pipe` 或 `hourly`，确认 filter 退出码为 0；查看是否在 filter 阶段失败 |
+| 日报为空 | 需要所选业务日有 ≥5.5 分精选；检查 `scoring_state` 与导出；必要时补评：`filter --window-days N` |
+| Hourly/Daily 被终止或结果异常 | 启用并查看 `Microsoft-Windows-TaskScheduler/Operational`；核对 `run-job.bat` 路径、`.venv`、任务运行账户与执行时限 |
+| Evolve 返回 0x800710E0（拒绝请求） | 检查任务运行账户/权限/登录方式，手动执行 `run-job.bat evolve` 排查；不要跳过直接重试 |
+| 待评分积压 | 设置 `INTEL_SCORE_WINDOW_DAYS` 或在 LLM 正常时执行 `filter --window-days N` 补评；`freshness-check` 会在达到阈值时报错 |
 
-```javascript
-localStorage.setItem('intel_api_token', '你的token');
+## 5. 评分口径与故障隔离
+
+- `chat()` 只重试超时/连接错误/408/409/429/5xx，4xx 立即失败；失败抛 `LLMError`，不会返回空串。
+- 批量响应缺失或无效时逐条重试；仍不完整则抛 `LLMResponseError`，**整次筛选不写任何占位评分**，命令非 0 退出。
+- 每次评分尝试把状态写入 `scoring_state`（`ok` / `empty` / `failed`）；`llm_usage` 记录成功与 `failed_calls`。
+- 简报字段失败按条降级并记录 `briefing_failures`，不阻断已成功评分。
+- 生产模型需与金标评测模型一致（当前生产为 Ark AgentPlan `deepseek-v4.1-flash`；若更换 provider/model，先用 `scripts/eval_gold.py` 复跑评测）。
+- 自动降级 `INTEL_AUTO_DEGRADE_ENABLED` 默认 `false`：只记录 `source_metrics` 与候选警告，不改写 `sources.yaml`；如需降级必须人工确认。
+
+## 6. 备份与数据恢复
+
+```powershell
+# 在线备份（不触发 schema 迁移），默认保留 14 天
+.venv\Scripts\python.exe -m engine.cli -d elderly-care ops backup-db --retention-days 14
 ```
 
-## 积压消化
+- 备份与 DB 分开存放，建议每天复制到另一台机器/云盘；每月做一次恢复演练（验证 `PRAGMA integrity_check`）。
+- 恢复前先停止写入任务（Hourly/Daily/Evolve），用备份替换 DB 后再启动。
 
-```bash
-python -m engine.cli -d elderly-care ops digest-backlog --target 50
-python -m engine.cli -d elderly-care briefing-backfill --limit 50
+### 故障后补评（仅在 LLM 已恢复、评分 smoke 通过后执行）
+
+```powershell
+# 1) 先备份；2) dry-run 查看候选，人工确认时间窗与样例
+.venv\Scripts\python.exe -m engine.cli -d elderly-care ops clear-placeholder-scores --since "2026-12-03T00:00:00" --until "2027-01-03T00:00:00"
+# 3) 确认后删除（写 data/repairs/ 审计文件；不删 raw_items）
+.venv\Scripts\python.exe -m engine.cli -d elderly-care ops clear-placeholder-scores --since "2026-12-03T00:00:00" --until "2027-01-03T00:00:00" --apply
+# 4) 扩大窗口补评，再导出
+.venv\Scripts\python.exe -m engine.cli -d elderly-care filter --window-days 45
+.venv\Scripts\python.exe -m engine.cli -d elderly-care export-intel
 ```
 
-## 每月操作（30 分钟）
+占位清理只删除 `score=5.0 AND category='uncategorized'` 且在指定时间窗内的 `scored_items`，规则拒绝（`category='rejected'`）和原始条目不受影响。
 
-1. **评分校准**：审 `domains/<name>/scoring.md`，用 `quality-review` 抽样验收
-2. **信源清单**：审 `sources.yaml`，`evolve sources` 看产出
-3. **关键词**：`evolve keywords --apply`（已验证后）
-4. **LLM 费用**：Dashboard 趋势 Tab 或 `GET /api/llm-usage?domain=...`（pipe 路径已持久化）
-5. **数据库**：`ls -lh data/intel-*.db`；必要时 `VACUUM`
+## 7. 安全与配置
 
-## 待评分堆积处理（A3）
+- `.env` 不进 Git；`.gitignore` 忽略 `.env*`（保留 `.env.example`）。`.env.bak-*` 等包含旧密钥的文件移出仓库并轮换密钥。
+- 写接口需要 `Authorization: Bearer <INTEL_API_TOKEN>`；未配置 Token 时任何写 POST 返回 503，错误/缺失 Token 返回 401。看板反馈需在浏览器执行 `localStorage.setItem('intel_api_token', '...')`。
+- 防火墙规则 `IntelPipeline-API-8900` 只允许约定的局域网/ZeroTier 网段（Domain/Private），不要对 Public 全放行；外部访问优先 SSH 隧道。
+- 新增环境变量：`INTEL_TIMEZONE=Asia/Shanghai`、`INTEL_EXPORT_MAX_AGE_HOURS=2`、`INTEL_JOB_LOG_RETENTION_DAYS=30`、`INTEL_AUTO_DEGRADE_ENABLED=false`；旧 `.env` 需补齐。
 
-| 堆积量 | 建议 |
-|--------|------|
-| < 50 | 正常，下次 pipe 自动消化 |
-| 50–100 | 黄色预警，关注 scheduler |
-| ≥ 100 | 红色告警：立即 `pipe` 或缩小 `INTEL_SCORE_WINDOW_DAYS` |
+## 8. 开发、发布与回滚
 
-```bash
-# 查看当前堆积
-curl -s "http://localhost:8901/api/stats?domain=elderly-care" | python3 -m json.tool
-```
+1. Mac 仓库修改 → `pytest tests/ -q` 与 `ruff check engine/ tests/` 全绿 → commit/push。
+2. Windows 先备份 DB、`.env`、任务 XML 与 `sources.yaml`；确认工作区无未提交改动后 `git pull --ff-only`。
+3. 更新 `.env` 新变量与 Token；重启 API（任务/进程）加载新代码；确认任务动作指向 `run-job.bat`。
+4. 触发一次 `run-job.bat freshness` 与 `run-job.bat hourly` 做 smoke；观察日志与 `scoring_state`。
+5. 回滚：恢复 DB 备份与旧任务 XML / `.env`，`git checkout` 到部署前提交；新增表/列是增量迁移，旧代码可打开新库。
 
-## 新领域上线 CheckList
+## 9. 关联文档
 
-1. 复制 `domains/elderly-care/` → `domains/<new-name>/`
-2. 配置 sources / categories / keywords / scoring.md
-3. `python -m engine.cli -d <name> fetch` → `pipe`
-4. `python -m engine.cli -d <name> quality-review --take 20` 人工验收
-5. 添加 `scripts/scheduler.py` 任务 + `start.sh` 端口映射
-6. 创建 `skills/<name>/SKILL.md`
-
-## 故障处理
-
-| 症状 | 排查 |
-|------|------|
-| 统计栏「尚未采集」 | 运行 `pipe`；检查 scheduler |
-| 飞书收到管道告警 | 看健康 Tab 失败信源；`evolve sources` |
-| 待评分飞书告警 | 运行 `pipe`；检查 `INTEL_UNSCORED_WARN_THRESHOLD` |
-| LLM 失败 | 检查 `INTEL_LLM_*`；查看日志 |
-| Dashboard 白屏 | `curl http://localhost:8900/health` |
+- [CI 工作流](../.github/workflows/ci.yml)
+- [2026 Q4 优化执行计划](./EXECUTION_PLAN_2026Q4.md)（产品/评测路线）
+- [engine/CLAUDE.md](../engine/CLAUDE.md)（模块开发指引，更新中）

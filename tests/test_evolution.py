@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
-import yaml
 
 from engine.config import settings
-from engine.models import RawItem, ScoredItem, SourceType
+from engine.models import RawItem, ScoredItem
 from engine.store import Store
 
 
@@ -82,7 +80,6 @@ class TestKeywordStaging:
     def test_get_staging_reads_arbitrary_status(self):
         from engine.evolution.keyword_staging import get_staging, _staging_path
         import json
-        from datetime import datetime
         path = _staging_path("test-domain")
         path.write_text(json.dumps({"keywords": ["x"], "status": "manual_review"}), encoding="utf-8")
         data = get_staging("test-domain")
@@ -145,9 +142,8 @@ class TestKeywordStaging:
     # ── apply_staged_keywords ──
 
     def test_apply_staged_keywords_appends_to_yaml(self):
-        from engine.evolution.keyword_staging import stage_suggestions, _staging_path
+        from engine.evolution.keyword_staging import _staging_path
         import json
-        from datetime import datetime
         # 手动设置 accepted 状态
         path = _staging_path("test-domain")
         path.write_text(json.dumps({
@@ -186,7 +182,7 @@ class TestKeywordStaging:
         assert result is True  # no new keywords, but still cleans up staging
 
     def test_apply_staged_keywords_clears_staging(self):
-        from engine.evolution.keyword_staging import _staging_path, apply_staged_keywords, get_staging
+        from engine.evolution.keyword_staging import _staging_path, apply_staged_keywords
         import json
         path = _staging_path("test-domain")
         path.write_text(json.dumps({"keywords": ["新kw"], "status": "accepted"}), encoding="utf-8")
@@ -719,6 +715,18 @@ class TestSourceLifecycle:
         assert "degraded" in result
         assert "disabled" in result
 
+    def test_run_lifecycle_check_does_not_write_yaml_by_default(self, store):
+        self._seed_raw_scored(store, "s1", count=5, score=4.0)
+        self._seed_metrics(store, "s1", days=8, fetched=20, selected=0)
+        yaml_path = settings.project_root / "domains" / "test-domain" / "sources.yaml"
+        before = yaml_path.read_text(encoding="utf-8")
+
+        from engine.evolution.source_lifecycle import run_lifecycle_check
+        result = run_lifecycle_check("test-domain")
+        assert result["degraded"]
+        assert result["disabled"] == []
+        assert yaml_path.read_text(encoding="utf-8") == before
+
 
 # ═══════════════════════════════════════════════════════════════
 # source_analyzer tests
@@ -916,6 +924,7 @@ class TestKeywordExpander:
 
         from engine.evolution.keyword_expander import suggest_new_keywords
         suggestions = suggest_new_keywords("test-domain", days=7)
+        assert isinstance(suggestions, list)
         # "现有关键词" exists, any extra words like extracted ones should be new
         # The title is exactly "现有关键词" which may get extracted
         pass  # verifying it runs without error

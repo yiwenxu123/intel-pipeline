@@ -42,7 +42,8 @@ def filter_and_score(
 
     scored = score_items(to_score, domain) if to_score else []
     scored = [apply_quality_gates(si) for si in scored]
-    scored = enrich_briefings(scored, domain, store=store)
+    briefing_failures = [0]
+    scored = enrich_briefings(scored, domain, store=store, failure_counter=briefing_failures)
 
     all_scored = rule_rejected + scored
     score_stats = get_score_stats()
@@ -54,5 +55,6 @@ def filter_and_score(
         scored_total=len(all_scored),
         json_parse_failures=score_stats.get("json_parse_failures", 0),
         retry_success=score_stats.get("retry_success", 0),
+        briefing_failures=briefing_failures[0],
     )
     return all_scored, result

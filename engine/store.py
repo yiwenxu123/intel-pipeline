@@ -6,12 +6,23 @@ import hashlib
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
 from engine.config import settings
 from engine.models import RawItem, ScoredItem
+from engine.timeutil import (
+    business_now,
+    business_today,
+    local_day_bounds_naive,
+    local_naive_now,
+    parse_local_naive,
+    published_date_bounds,
+    published_since_bounds,
+    published_to_business_date,
+    sqlite_utc_bound,
+)
 
 
 def _db_path() -> Path:
@@ -117,6 +128,7 @@ class Store:
                 output_tokens INTEGER DEFAULT 0,
                 duration_seconds REAL DEFAULT 0,
                 items_scored INTEGER DEFAULT 0,
+                failed_calls INTEGER DEFAULT 0,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_usage_domain ON llm_usage(domain);
@@ -144,7 +156,19 @@ class Store:
                 UNIQUE(domain, date)
             );
             CREATE INDEX IF NOT EXISTS idx_daily_stats_domain ON daily_stats(domain, date);
+            CREATE TABLE IF NOT EXISTS scoring_state (
+                domain TEXT PRIMARY KEY,
+                last_attempt_at TEXT,
+                last_success_at TEXT,
+                last_status TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0
+            );
         """)
+        try:
+            self.conn.execute("ALTER TABLE llm_usage ADD COLUMN failed_calls INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     # ── Raw Items ──
@@ -216,7 +240,7 @@ class Store:
                     json.dumps(item.entities, ensure_ascii=False),
                     item.source_display, item.title_display, item.content_type,
                     item.headline, item.lead, item.takeaway, item.insight_type,
-                    datetime.now().isoformat(),
+                    local_naive_now().isoformat(),
                 ),
             )
             self.conn.commit()
@@ -278,12 +302,14 @@ class Store:
         params: list = [domain, min_score]
         if published_date:
             # 日期容错：对于日期明显错误的条目（如 2017 年），使用 fetched_at 替代
-            sql += " AND (DATE(r.published) = ? OR (r.published < '2020-01-01' AND DATE(r.fetched_at) = ?))"
-            params.extend([published_date, published_date])
+            utc_start, utc_end, fetched_start, fetched_end = published_date_bounds(published_date)
+            sql += " AND ((datetime(r.published) >= ? AND datetime(r.published) < ?) OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ? AND r.fetched_at < ?))"
+            params.extend([utc_start, utc_end, fetched_start, fetched_end])
         elif published_since:
             # 日期容错：对于日期明显错误的条目（如 2017 年），使用 fetched_at 替代
-            sql += " AND ((r.published >= ? AND r.published >= '2020-01-01') OR (r.published < '2020-01-01' AND r.fetched_at >= ?))"
-            params.extend([published_since, published_since])
+            utc_cutoff, local_cutoff = published_since_bounds(published_since)
+            sql += " AND ((datetime(r.published) >= ? AND r.published >= '2020-01-01') OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ?))"
+            params.extend([utc_cutoff, local_cutoff])
         elif since:
             sql += " AND s.created_at >= ?"
             params.append(since)
@@ -352,28 +378,38 @@ class Store:
     def get_available_dates(self, domain: str, min_score: float = 5.5, limit: int = 30) -> list[dict]:
         """获取有精选条目的日期列表（降序），用于日期导航。"""
         rows = self.conn.execute(
-            """SELECT DATE(r.published) as date, COUNT(*) as cnt
+            """SELECT r.published, r.fetched_at
                FROM scored_items s
                JOIN raw_items r ON s.raw_id = r.id
-               WHERE s.domain = ? AND s.score >= ? AND r.published IS NOT NULL
-               GROUP BY DATE(r.published)
-               ORDER BY date DESC
-               LIMIT ?""",
-            (domain, min_score, limit),
+               WHERE s.domain = ? AND s.score >= ?""",
+            (domain, min_score),
         ).fetchall()
-        return [dict(r) for r in rows]
+        counts: dict[str, int] = {}
+        for row in rows:
+            business_date = None
+            published = row["published"]
+            if published and str(published) >= "2020-01-01":
+                business_date = published_to_business_date(published)
+            if business_date is None and row["fetched_at"]:
+                fetched = parse_local_naive(row["fetched_at"])
+                business_date = fetched.date() if fetched else None
+            if business_date is None:
+                continue
+            key = business_date.isoformat()
+            counts[key] = counts.get(key, 0) + 1
+        return [{"date": d, "cnt": counts[d]} for d in sorted(counts, reverse=True)[:limit]]
 
     def get_category_stats(self, domain: str, cat_freshness: dict[str, int]) -> list[dict]:
         """获取各分类的条目数和平均分（按各自时间窗口）。"""
         result = []
         for cat_id, cat_days in cat_freshness.items():
-            cutoff = datetime.now(timezone.utc) - timedelta(days=cat_days)
+            cutoff = (local_naive_now() - timedelta(days=cat_days)).isoformat()
             rows = self.conn.execute(
                 """SELECT COUNT(*) as cnt, AVG(score) as avg_score
                    FROM scored_items
                    WHERE domain = ? AND category = ? AND score >= 5.5
                    AND created_at >= ?""",
-                (domain, cat_id, cutoff.isoformat()),
+                (domain, cat_id, cutoff),
             ).fetchall()
             cnt = rows[0]["cnt"] if rows else 0
             avg = rows[0]["avg_score"] if rows and rows[0]["avg_score"] else 0
@@ -390,16 +426,16 @@ class Store:
 
     def get_unscored_count(self, domain: str, window_days: int = 7) -> int:
         """统计评分窗口内尚未评分的条目数。"""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=window_days)).isoformat()
+        cutoff_utc = sqlite_utc_bound(business_now() - timedelta(days=window_days))
+        cutoff_local = (local_naive_now() - timedelta(days=window_days)).isoformat()
         row = self.conn.execute(
             """SELECT COUNT(*) as c FROM raw_items r
                WHERE (
-                   (r.published >= ? AND r.published >= '2020-01-01')
-                   OR (r.published IS NULL AND r.fetched_at >= ?)
-                   OR (r.published < '2020-01-01' AND r.fetched_at >= ?)
+                   (datetime(r.published) >= ? AND r.published >= '2020-01-01')
+                   OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ?)
                )
                AND r.id NOT IN (SELECT raw_id FROM scored_items WHERE domain = ?)""",
-            (cutoff, cutoff, cutoff, domain),
+            (cutoff_utc, cutoff_local, domain),
         ).fetchone()
         return row["c"] if row else 0
 
@@ -408,18 +444,18 @@ class Store:
 
         统一 CLI 和 pipeline 的查询逻辑，避免不一致。
         """
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=window_days)).isoformat()
+        cutoff_utc = sqlite_utc_bound(business_now() - timedelta(days=window_days))
+        cutoff_local = (local_naive_now() - timedelta(days=window_days)).isoformat()
         rows = self.conn.execute(
             """SELECT r.* FROM raw_items r
                WHERE (
-                   (r.published >= ? AND r.published >= '2020-01-01')
-                   OR (r.published IS NULL AND r.fetched_at >= ?)
-                   OR (r.published < '2020-01-01' AND r.fetched_at >= ?)
+                   (datetime(r.published) >= ? AND r.published >= '2020-01-01')
+                   OR ((r.published IS NULL OR r.published < '2020-01-01') AND r.fetched_at >= ?)
                )
                AND r.id NOT IN (SELECT raw_id FROM scored_items WHERE domain = ?)
                ORDER BY COALESCE(r.published, r.fetched_at) DESC
                LIMIT ?""",
-            (cutoff, cutoff, cutoff, domain, limit),
+            (cutoff_utc, cutoff_local, domain, limit),
         ).fetchall()
         return [
             RawItem(
@@ -432,7 +468,7 @@ class Store:
 
     def get_sources_zero_selected(self, domain: str, days: int = 7) -> int:
         """统计近期采集≥5条但零精选的信源数。"""
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        cutoff = (business_today() - timedelta(days=days)).isoformat()
         row = self.conn.execute(
             """SELECT COUNT(*) as c FROM (
                    SELECT source_id
@@ -469,7 +505,7 @@ class Store:
                     json.dumps(fetch_error_sources or [], ensure_ascii=False),
                     scored,
                     error,
-                    datetime.now().isoformat(),
+                    local_naive_now().isoformat(),
                 ),
             )
             self.conn.commit()
@@ -497,8 +533,7 @@ class Store:
             date: 按日期过滤（YYYY-MM-DD）。留空返回累计统计。
         """
         if date:
-            date_start = f"{date}T00:00:00"
-            date_end = f"{date}T23:59:59"
+            date_start, date_end = local_day_bounds_naive(date)
             total = self.conn.execute(
                 "SELECT COUNT(*) as c FROM raw_items WHERE fetched_at >= ? AND fetched_at < ?",
                 (date_start, date_end),
@@ -535,6 +570,7 @@ class Store:
 
         llm_month = self.get_llm_usage(domain, days=30)
         llm_cost_month_cny = llm_month.get("estimated_cost_cny", 0)
+        scoring_state = self.get_scoring_state(domain) or {}
 
         return {
             "total_fetched": total,
@@ -549,7 +585,41 @@ class Store:
             "last_fetch_errors": last_fetch_errors,
             "last_pipe_at": last_pipe["created_at"] if last_pipe else None,
             "llm_cost_month_cny": llm_cost_month_cny,
+            "last_scoring_status": scoring_state.get("last_status"),
+            "last_scoring_error": scoring_state.get("last_error"),
+            "consecutive_scoring_failures": scoring_state.get("consecutive_failures", 0) or 0,
+            "last_scoring_attempt_at": scoring_state.get("last_attempt_at"),
+            "last_scoring_success_at": scoring_state.get("last_success_at"),
         }
+
+    def record_scoring_result(self, domain: str, status: str, error: str = "") -> None:
+        """记录最近一次评分尝试状态：ok / empty / failed。"""
+        if status not in ("ok", "empty", "failed"):
+            raise ValueError(f"invalid scoring status: {status}")
+        now = local_naive_now().isoformat()
+        safe_error = "" if status != "failed" else (error or "")[:500]
+        success_at = now if status == "ok" else None
+        initial_failures = 1 if status == "failed" else 0
+        with self._write_lock:
+            self.conn.execute(
+                """INSERT INTO scoring_state
+                   (domain, last_attempt_at, last_success_at, last_status, last_error, consecutive_failures)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(domain) DO UPDATE SET
+                     last_attempt_at = excluded.last_attempt_at,
+                     last_status = excluded.last_status,
+                     last_error = excluded.last_error,
+                     consecutive_failures = CASE WHEN excluded.last_status = 'failed'
+                         THEN scoring_state.consecutive_failures + 1 ELSE 0 END,
+                     last_success_at = CASE WHEN excluded.last_status = 'ok'
+                         THEN excluded.last_attempt_at ELSE scoring_state.last_success_at END""",
+                (domain, now, success_at, status, safe_error, initial_failures),
+            )
+            self.conn.commit()
+
+    def get_scoring_state(self, domain: str) -> dict | None:
+        row = self.conn.execute("SELECT * FROM scoring_state WHERE domain = ?", (domain,)).fetchone()
+        return dict(row) if row else None
 
     # ── 评分反馈 ──
 
@@ -560,13 +630,13 @@ class Store:
                 """INSERT INTO scoring_feedback (raw_id, domain, original_score, corrected_score, reason, created_at)
                    VALUES (?, ?, ?, ?, ?, ?)""",
                 (raw_id, domain, original_score, corrected_score, reason,
-                 datetime.now().isoformat()),
+                 local_naive_now().isoformat()),
             )
             self.conn.commit()
             return cur.lastrowid or 0
 
     def get_feedback_stats(self, domain: str, days: int = 7) -> dict:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        cutoff = (local_naive_now() - timedelta(days=days)).isoformat()
         rows = self.conn.execute(
             """SELECT original_score, corrected_score,
                       (corrected_score - original_score) as delta
@@ -595,13 +665,13 @@ class Store:
 
     def save_llm_usage(self, domain: str, calls: int, input_tokens: int,
                        output_tokens: int, duration_seconds: float,
-                       items_scored: int = 0) -> int:
+                       items_scored: int = 0, failed_calls: int = 0) -> int:
         with self._write_lock:
             cur = self.conn.execute(
-                """INSERT INTO llm_usage (domain, calls, input_tokens, output_tokens, duration_seconds, items_scored, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO llm_usage (domain, calls, input_tokens, output_tokens, duration_seconds, items_scored, failed_calls, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (domain, calls, input_tokens, output_tokens, duration_seconds,
-                 items_scored, datetime.now().isoformat()),
+                 items_scored, failed_calls, local_naive_now().isoformat()),
             )
             self.conn.commit()
             return cur.lastrowid or 0
@@ -637,13 +707,13 @@ class Store:
                 (
                     domain, date, fetched, scored, selected,
                     json.dumps(category_breakdown or {}, ensure_ascii=False),
-                    datetime.now().isoformat(),
+                    local_naive_now().isoformat(),
                 ),
             )
             self.conn.commit()
 
     def get_daily_stats_series(self, domain: str, days: int = 30) -> list[dict]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+        cutoff = (business_today() - timedelta(days=days)).isoformat()
         rows = self.conn.execute(
             """SELECT date, fetched, scored, selected, category_json
                FROM daily_stats WHERE domain = ? AND date >= ?
@@ -662,7 +732,7 @@ class Store:
 
     def get_change_narrative(self, domain: str) -> dict:
         """本周 vs 上周变化叙事 + 分类异动。"""
-        today = datetime.now(timezone.utc).date()
+        today = business_today()
         this_week_start = (today - timedelta(days=today.weekday())).isoformat()
         last_week_start = (today - timedelta(days=today.weekday() + 7)).isoformat()
         last_week_end = (today - timedelta(days=today.weekday() + 1)).isoformat()
@@ -747,7 +817,7 @@ class Store:
         }
 
     def get_llm_usage(self, domain: str, days: int = 30) -> dict:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        cutoff = (local_naive_now() - timedelta(days=days)).isoformat()
         rows = self.conn.execute(
             """SELECT * FROM llm_usage WHERE domain = ? AND created_at >= ?
                ORDER BY created_at DESC""",
@@ -756,13 +826,14 @@ class Store:
 
         if not rows:
             return {"total_calls": 0, "total_input_tokens": 0, "total_output_tokens": 0,
-                    "total_duration": 0, "total_items_scored": 0, "daily": []}
+                    "total_duration": 0, "total_items_scored": 0, "total_failed_calls": 0, "daily": []}
 
         total_calls = sum(r["calls"] for r in rows)
         total_input = sum(r["input_tokens"] for r in rows)
         total_output = sum(r["output_tokens"] for r in rows)
         total_dur = sum(r["duration_seconds"] for r in rows)
         total_items = sum(r["items_scored"] for r in rows)
+        total_failed = sum((r["failed_calls"] or 0) for r in rows)
 
         # 按日聚合
         daily = self.conn.execute(
@@ -771,7 +842,8 @@ class Store:
                       SUM(input_tokens) as input_tokens,
                       SUM(output_tokens) as output_tokens,
                       ROUND(SUM(duration_seconds), 1) as duration_seconds,
-                      SUM(items_scored) as items_scored
+                      SUM(items_scored) as items_scored,
+                      SUM(failed_calls) as failed_calls
                FROM llm_usage WHERE domain = ? AND created_at >= ?
                GROUP BY date ORDER BY date""",
             (domain, cutoff),
@@ -792,6 +864,7 @@ class Store:
             "total_output_tokens": total_output,
             "total_duration": round(total_dur, 1),
             "total_items_scored": total_items,
+            "total_failed_calls": total_failed,
             "estimated_cost_cny": cost_cny,
             "daily": daily_list,
         }
@@ -799,7 +872,7 @@ class Store:
     # ── 趋势统计 ──
 
     def _weekly_scored(self, domain: str, days: int = 30) -> list[dict]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        cutoff = (local_naive_now() - timedelta(days=days)).isoformat()
         rows = self.conn.execute(
             """SELECT strftime('%Y-%W', created_at) as week,
                       MIN(created_at) as week_start,
@@ -814,7 +887,7 @@ class Store:
         return [dict(r) for r in rows]
 
     def get_trends(self, domain: str, days: int = 30) -> dict:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        cutoff = (local_naive_now() - timedelta(days=days)).isoformat()
 
         weekly = self._weekly_scored(domain, days)
 

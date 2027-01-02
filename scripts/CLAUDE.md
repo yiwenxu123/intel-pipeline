@@ -1,88 +1,46 @@
 # scripts/ — 运维脚本
 
-> 启停、调度、状态检查。引擎逻辑在 `engine/`，领域配置在 `domains/`。
+> 启停、调度、备份与运维入口。引擎逻辑在 `engine/`，领域配置在 `domains/`。Windows 是当前唯一自动调度生产机。
 
-## 脚本一览
+## 当前脚本
 
 | 脚本 | 用途 |
-|------|------|
-| `start.sh` | 启动各领域 API + 调度器（后台） |
-| `stop.sh` | 停止所有 API 与调度器 |
-| `status.sh` | 查看 PID、端口、最近日志 |
-| `scheduler.py` | APScheduler 定时 `pipe`（由 start.sh 拉起） |
+|---|---|
+| `run-job.bat`（根目录） | 计划任务入口：激活 `.venv` 后调用 `python -m engine.ops.job_runner <job>`，传回真实退出码 |
+| `install-scheduler.bat` | 重建 Windows 计划任务（需管理员；先备份旧任务 XML，执行后核对 S4U/运行账户） |
+| `win-api.bat` | 开机任务启动 API，输出重定向到 `data/api.log` |
+| `run.bat`（根目录） | 手工入口；`hourly`/`pipe`/`freshness`/`evolve`/`backup` 委托 job runner |
+| `scheduler.py` | 本地开发遗留 APScheduler，不用于 Windows 生产 |
+| `start.sh` / `stop.sh` / `status.sh` | Mac/Linux 本地开发启停，端口映射已过时；生产不再使用 |
+| `backup.sh` | 旧本地备份脚本；Windows 用 `ops backup-db` / `run-job.bat backup` |
+| `werss-checkup.command` / `werss-qr-refresh.command` | WeRSS 采集健康巡检/二维码刷新（Mac 工具，按需公网登录） |
 
-## 端口映射
+## 任务与端口
 
-| 领域 | 端口 | Dashboard |
-|------|------|-----------|
-| elderly-care | 8901 | http://localhost:8901/?domain=elderly-care |
-| china-africa | 8900 | http://localhost:8900/?domain=china-africa |
-
-## 领域暂停（INTEL_PAUSED_DOMAINS）
-
-非重点领域可暂停**自动采集**，不影响手动 CLI 与历史数据。
-
-```bash
-# .env
-INTEL_PAUSED_DOMAINS=china-africa          # 默认已暂停中非
-INTEL_PAUSED_DOMAINS=china-africa,foo      # 多领域逗号分隔
-INTEL_PAUSED_DOMAINS=                        # 清空 = 全部恢复
-```
-
-暂停后行为：
-
-- `scheduler.py`：不注册该领域定时任务；若任务已触发则直接跳过
-- `start.sh`：不启动该领域 API（节省端口与进程）
-- **仍可手动**：`python -m engine.cli -d china-africa pipe`
-
-恢复中非经贸采集：
-
-1. `.env` 中删除 `china-africa` 或设 `INTEL_PAUSED_DOMAINS=`
-2. `./scripts/stop.sh && ./scripts/start.sh`
-3. 可选：`python -m engine.cli -d china-africa pipe` 验证
-
-## 调度计划
-
-| 领域 | 时间 | 推送 |
-|------|------|------|
-| elderly-care | 08:00 | 是 |
-| elderly-care | 20:00 | 否 |
-| china-africa | 08:30 | 是（暂停时不注册） |
-| china-africa | 14:00 | 否（暂停时不注册） |
+- API：`elderly-care` → `0.0.0.0:8900`（写接口需要 `INTEL_API_TOKEN`）。
+- 任务：Hourly(:20) `hourly`、Daily(01:00) `pipe`、Freshness(08:00) `freshness`、Backup(02:30) `backup`、Evolve(周一 02:00) `evolve`、API-Boot（开机 SYSTEM）。
+- job 顺序：`hourly` = fetch → filter → export-intel；`pipe` = pipe → export-intel；任一非零即停并写失败告警。
+- 日志：`data/logs/jobs/<job>-<时间>.log`、`<job>-latest.json`；保留由 `INTEL_JOB_LOG_RETENTION_DAYS` 控制。
+- API 日志：`data/api.log`；任务计划历史需在 Windows 启用 `Microsoft-Windows-TaskScheduler/Operational`。
 
 ## 常用命令
 
-```bash
-./scripts/start.sh                  # 全部非暂停领域（含 preflight 检查）
-./scripts/start.sh elderly-care     # 仅银发产业
-./scripts/status.sh                 # 含 quality-metrics 摘要
-./scripts/stop.sh
-./scripts/backup.sh                 # 备份 DB + domains
-
-# 单独跑调度器（调试）
-python scripts/scheduler.py
+```batch
+run.bat pipe
+run.bat hourly
+call run-job.bat freshness
+python -m engine.cli -d elderly-care ops backup-db --retention-days 14
+python -m engine.cli -d elderly-care filter --window-days 45
+python -m engine.cli -d elderly-care ops clear-placeholder-scores --since "2026-12-03T00:00:00" --until "2027-01-03T00:00:00"
 ```
 
-## CLI 运营命令
+## 调度参数
 
-```bash
-python -m engine.cli -d elderly-care quality-metrics
-python -m engine.cli -d elderly-care ops digest-backlog --target 50
-python -m engine.cli -d elderly-care briefing-backfill --limit 50
-python -m engine.cli -d elderly-care ops weekly-report --notify
-python -m engine.cli preflight
-```
+- 采集窗口与评分窗口：`INTEL_SCORE_WINDOW_DAYS`（生产曾设为 3；补评时用 `filter --window-days N` 显式扩大）。
+- 健康检查：`freshness-check --max-age-hours 8 --notify`；检查采集年龄、上次 pipe 错误、采集失败数、评分失败、导出过期/缺失、待评分积压。阈值：`INTEL_UNSCORED_WARN_THRESHOLD`（默认 100）、`INTEL_EXPORT_MAX_AGE_HOURS`（默认 2）。
+- 自动降级：`INTEL_AUTO_DEGRADE_ENABLED=false` 时只记录候选，不改 `sources.yaml`。
+- 领域暂停：`INTEL_PAUSED_DOMAINS` 仅影响旧 `start.sh` 与 `scheduler.py`；当前生产只运行 elderly-care。
 
-## 日志与 PID
+## 数据恢复
 
-- PID：`data/pids/api-<domain>.pid`、`data/pids/scheduler.pid`
-- 日志：`data/logs/api-<domain>.log`、`data/logs/scheduler.log`
-
-## 故障排查
-
-| 现象 | 处理 |
-|------|------|
-| API 未启动 | `status.sh` 看 PID；查 `data/logs/api-*.log` |
-| 定时未跑 | 确认 scheduler PID；查 `scheduler.log` |
-| 某领域被跳过 | 检查 `INTEL_PAUSED_DOMAINS` |
-| 端口占用 | `lsof -i :8901` 后 `stop.sh` 再 `start.sh` |
+见 [docs/OPERATIONS_SOP.md](../docs/OPERATIONS_SOP.md) 的“备份与数据恢复”。

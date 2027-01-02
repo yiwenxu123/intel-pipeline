@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     # 当前加载的领域
     domain: str = "elderly-care"
 
+    # 业务时区（日报日期、今日统计、通知日期统一使用）
+    timezone: str = "Asia/Shanghai"
+
     # 数据库
     db_path: str = ""  # 空值时自动按领域生成 data/intel-{domain}.db
 
@@ -72,6 +75,15 @@ class Settings(BaseSettings):
 
     # 自动进化（关键词合并 / 评分校准注入）：默认关闭，只保留人工触发的分析报告
     auto_evolution_enabled: bool = False
+
+    # 信源自动降级（改写 sources.yaml）：默认关闭，只记录候选，人工确认后再执行
+    auto_degrade_enabled: bool = False
+
+    # 任务运行日志保留天数
+    job_log_retention_days: int = 30
+
+    # 导出产物允许的最大年龄（小时），超过会触发新鲜度异常
+    export_max_age_hours: int = 2
 
     # API 写操作 Token（留空则不校验 POST，仅建议内网使用）
     api_token: str = ""

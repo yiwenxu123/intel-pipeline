@@ -10,7 +10,7 @@ import threading
 from engine.config import settings
 from engine.domain import DomainConfig
 from engine.filter.enrichment import scoring_input_text
-from engine.filter.llm_client import chat
+from engine.filter.llm_client import LLMResponseError, chat
 from engine.filter.quality_gates import normalize_content_type
 from engine.models import RawItem, ScoredItem, FilterResult
 
@@ -152,12 +152,31 @@ def _score_batch(
     if not results:
         _score_stats.increment("json_parse_failures", total_in_batch)
 
-    # 解析结果不足时，逐条重试
-    if len(results) < total_in_batch:
-        missing_indices = [j for j in range(total_in_batch) if j >= len(results)]
+    def _valid(result: object) -> bool:
+        if not isinstance(result, dict):
+            return False
+        try:
+            score = float(result.get("score"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        if not 0 <= score <= 10:
+            return False
+        category = result.get("category")
+        return isinstance(category, str) and bool(category.strip())
+
+    valid_results: dict[int, dict] = {}
+    for j in range(min(len(results), total_in_batch)):
+        if _valid(results[j]):
+            valid_results[j] = results[j]
+        else:
+            _score_stats.increment("json_parse_failures")
+    missing_indices = [j for j in range(total_in_batch) if j not in valid_results]
+
+    # 解析结果缺失或字段无效时，逐条重试；仍失败则整次评分失败，不写默认分。
+    if missing_indices:
         _score_stats.increment("batch_retries")
         logger.warning(
-            f"评分结果不足：收到 {len(results)}/{total_in_batch} 条，逐条重试 {len(missing_indices)} 条"
+            f"评分结果不完整：有效 {len(valid_results)}/{total_in_batch} 条，逐条重试 {len(missing_indices)} 条"
         )
         for mi in missing_indices:
             retry_item = batch[mi]
@@ -172,24 +191,24 @@ def _score_batch(
                 model=settings.llm_scoring_model, system=system, user=retry_msg, temperature=0.2
             )
             retry_results = _parse_json_array(retry_resp)
-            if retry_results:
+            if retry_results and _valid(retry_results[0]):
                 _score_stats.increment("retry_success")
-                results.append(retry_results[0])
+                valid_results[mi] = retry_results[0]
             else:
                 _score_stats.increment("json_parse_failures")
-                results.append({})
+        still_missing = [j for j in range(total_in_batch) if j not in valid_results]
+        if still_missing:
+            raise LLMResponseError(
+                f"评分响应缺失或无效 {len(still_missing)}/{total_in_batch} 条，未写入任何评分"
+            )
 
     scored: list[ScoredItem] = []
     for j in range(total_in_batch):
         item = batch[j]
-        if j < len(results):
-            r = results[j] or {}
-        else:
-            r = {}
-            logger.warning(f"评分结果缺失 [{item.title[:30]}]")
+        r = valid_results[j]
 
-        score_val = float(r.get("score", 5.0))
-        category_val = r.get("category", "uncategorized")
+        score_val = float(r["score"])
+        category_val = str(r["category"]).strip()
         summary_val = r.get("summary", item.title)
         reason_val = r.get("reason", "")
         tags_val = r.get("tags", [])
@@ -278,18 +297,9 @@ def score_items(
                     scored[start + j] = si
             except Exception as e:
                 logger.error(f"评分批次处理失败: {e}")
-                # 失败的批次用 fallback 填充
-                batch_idx = futures[future]
-                start = batch_idx * batch_size
-                batch = batches[batch_idx]
-                for j, item in enumerate(batch):
-                    scored[start + j] = ScoredItem(
-                        raw=item,
-                        score=5.0,
-                        category="uncategorized",
-                        summary=item.title,
-                        reason=f"评分失败: {e}",
-                    )
+                for pending in futures:
+                    pending.cancel()
+                raise
 
     scored = [s for s in scored if s is not None]
     logger.info(f"评分完成：{len(scored)} 条")

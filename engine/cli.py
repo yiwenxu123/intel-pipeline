@@ -91,50 +91,71 @@ def fetch(max_workers: int):
 
 
 @cli.command()
-def filter():
-    """筛选：对窗口期内未评分条目做 LLM 筛选（边评边存），窗口天数由 INTEL_SCORE_WINDOW_DAYS 配置（默认 7）。"""
+@click.option("--window-days", default=None, type=click.IntRange(1, 365), help="覆盖本次未评分条目的窗口天数")
+def filter(window_days: int | None):
+    """筛选：对窗口期内未评分条目做 LLM 筛选，失败时不写占位评分并返回非零。"""
     import time
     from engine.config import settings
     from engine.domain import load_domain
+    from engine.filter.llm_client import get_usage, reset_usage
     from engine.filter.runner import filter_and_score
     from engine.store import Store
 
     domain = load_domain()
+    window = window_days or settings.score_window_days
     filter_start = time.time()
 
-    from engine.filter.llm_client import reset_usage
     reset_usage()
 
     with Store() as store:
-        items = store.get_unscored_items(domain.name, settings.score_window_days)
+        items = store.get_unscored_items(domain.name, window)
 
         if not items:
-            console.print(f"✅ 最近 {settings.score_window_days} 天内没有待筛选的条目")
+            store.record_scoring_result(domain.name, "empty")
+            console.print(f"✅ 最近 {window} 天内没有待筛选的条目")
             return
 
         total_input = len(items)
-        console.print(f"最近 {settings.score_window_days} 天待筛选：{total_input} 条")
-
-        scored_batch, _ = filter_and_score(items, domain, store)
-        for si in scored_batch:
-            raw_id = store.save_raw(si.raw)
-            store.save_scored(raw_id, domain.name, si)
-        total_saved = len(scored_batch)
-        console.print(f"  评分完成：{total_saved} 条已写入")
-
-        selected = store.get_selected(domain.name, take=20, min_score=5.5)
-
-        filter_duration = time.time() - filter_start
-        from engine.filter.llm_client import get_usage
-        usage = get_usage()
+        console.print(f"最近 {window} 天待筛选：{total_input} 条")
 
         try:
-            store.save_llm_usage(
-                domain.name, usage["calls"], usage["input_tokens"],
-                usage["output_tokens"], filter_duration, total_saved,
-            )
-        except Exception:
-            pass
+            scored_batch, _ = filter_and_score(items, domain, store)
+            for si in scored_batch:
+                raw_id = store.save_raw(si.raw)
+                store.save_scored(raw_id, domain.name, si)
+            total_saved = len(scored_batch)
+            console.print(f"  评分完成：{total_saved} 条已写入")
+
+            selected = store.get_selected(domain.name, take=20, min_score=5.5)
+            filter_duration = time.time() - filter_start
+            usage = get_usage()
+            try:
+                store.save_llm_usage(
+                    domain.name, usage["calls"], usage["input_tokens"],
+                    usage["output_tokens"], filter_duration, total_saved,
+                    failed_calls=usage.get("failed_calls", 0),
+                )
+            except Exception as usage_err:
+                console.print(f"⚠️  LLM 用量持久化失败：{usage_err}")
+            store.record_scoring_result(domain.name, "ok")
+        except Exception as e:
+            filter_duration = time.time() - filter_start
+            usage = get_usage()
+            try:
+                store.record_scoring_result(domain.name, "failed", str(e))
+            except Exception:
+                pass
+            try:
+                store.save_llm_usage(
+                    domain.name, usage["calls"], usage["input_tokens"],
+                    usage["output_tokens"], filter_duration, 0,
+                    failed_calls=usage.get("failed_calls", 0),
+                )
+            except Exception:
+                pass
+            console.print(f"[red]❌ 筛选失败：{e}[/]")
+            console.print("未写入任何占位评分；修复 LLM 配置/凭证后重试。")
+            sys.exit(1)
 
     console.print(f"\n✅ 筛选完成：{total_saved} 条评分并入库，精选 {len(selected)} 条")
     console.print(f"   📊 统计：耗时 {filter_duration:.1f}s | LLM 调用 {usage['calls']} 次 | "
@@ -161,15 +182,15 @@ def filter():
 @click.option("--date", default=None, help="日期 YYYY-MM-DD（默认昨日）")
 def report(date: str | None):
     """日报：生成情报简报（Markdown + JSON），默认昨日。"""
-    from datetime import datetime, timedelta, timezone
     from engine.domain import load_domain
     from engine.models import ScoredItem
     from engine.output.report import generate_report, save_report, compute_trend_text
     from engine.store import Store
+    from engine.timeutil import business_yesterday
 
     domain = load_domain()
 
-    report_date = date or (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+    report_date = date or business_yesterday().isoformat()
 
     with Store() as store:
         rows = store.get_selected(domain.name, take=100, min_score=5.5, published_date=report_date)
@@ -492,6 +513,52 @@ def ops_digest_backlog(target: int, max_runs: int):
     console.print(f"[yellow]已达最大运行次数 {max_runs}，请稍后继续[/]")
 
 
+@ops.command("backup-db")
+@click.option("--retention-days", default=14, type=click.IntRange(1, 3650), help="备份保留天数")
+@click.option("--output-dir", default=None, type=click.Path(file_okay=False), help="备份输出目录（默认 data/backups）")
+def ops_backup_db(retention_days: int, output_dir: str | None):
+    """在线备份当前领域 SQLite 数据库并校验完整性。"""
+    from pathlib import Path
+    from engine.ops.backup import backup_database
+
+    try:
+        target, integrity, removed = backup_database(
+            output_dir=Path(output_dir) if output_dir else None,
+            retention_days=retention_days,
+        )
+    except Exception as e:
+        raise click.ClickException(f"备份失败：{e}") from e
+    console.print(f"✅ 数据库备份完成：{target}（integrity={integrity}，清理旧备份 {len(removed)} 个）")
+
+
+@ops.command("clear-placeholder-scores")
+@click.option("--since", required=True, help="起始时间（ISO，如 2026-12-03T00:00:00）")
+@click.option("--until", default=None, help="结束时间（ISO，不含；默认当前时刻）")
+@click.option("--apply", "do_apply", is_flag=True, help="确认删除匹配的占位评分（默认 dry-run）")
+def ops_clear_placeholder_scores(since: str, until: str | None, do_apply: bool):
+    """清理故障期间的占位评分（score=5.0 且 category=uncategorized）。"""
+    from engine.domain import load_domain
+    from engine.ops.repair import clear_placeholder_scores
+    from engine.store import Store
+
+    domain = load_domain()
+    try:
+        with Store() as store:
+            result = clear_placeholder_scores(store, domain.name, since, until, apply=do_apply)
+    except Exception as e:
+        raise click.ClickException(f"占位评分清理失败：{e}") from e
+    console.print(
+        f"匹配占位评分 {result['matched']} 条（{result['since']} ~ {result['until']}）；"
+        f"已删除 {result['deleted']} 条"
+    )
+    for sample in result["samples"]:
+        console.print(f"  - id={sample['id']} raw_id={sample['raw_id']} {sample['created_at']} {sample['title']}")
+    if not do_apply:
+        console.print("当前为 dry-run，未修改数据库；确认后加 --apply。")
+    elif result["audit_path"]:
+        console.print(f"审计文件：{result['audit_path']}")
+
+
 @cli.command()
 def api():
     """API：启动 REST API 服务。"""
@@ -539,7 +606,6 @@ def pipe(max_time: int):
 
     if result.error:
         console.print(f"❌ 管道失败: {result.error}")
-        return
 
     # 采集结果
     if result.fetch:
@@ -576,6 +642,9 @@ def pipe(max_time: int):
     if result.notified:
         console.print("✅ 推送: 已发送")
 
+    if result.error:
+        console.print(f"\n❌ 流水线执行失败，总耗时 {result.duration_seconds}s")
+        sys.exit(1)
     console.print(f"\n🎉 流水线执行完毕！总耗时 {result.duration_seconds}s")
 
 

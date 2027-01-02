@@ -8,6 +8,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from engine.timeutil import local_naive_now
+
 
 class SourceKind(str, Enum):
     RSS = "rss"
@@ -95,7 +97,7 @@ class RawItem(BaseModel):
     content: str = ""  # RSS 摘要
     full_text: Optional[str] = None  # 从原文提取的正文（精选条目）
     published: Optional[datetime] = None
-    fetched_at: datetime = Field(default_factory=datetime.now)
+    fetched_at: datetime = Field(default_factory=local_naive_now)
     lang: str = "zh"
     extra: dict = Field(default_factory=dict)
 
@@ -166,3 +168,4 @@ class FilterResult(BaseModel):
     duration_seconds: float = 0.0
     json_parse_failures: int = 0
     retry_success: int = 0
+    briefing_failures: int = 0

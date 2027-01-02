@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.filter.llm_client import LLMUsageTracker, chat, usage_tracker
+from engine.filter.llm_client import LLMError, LLMUsageTracker, chat, usage_tracker
 from engine.filter.pipeline import ScoreStats
 
 
@@ -67,16 +67,17 @@ def _skip_retry_delay(monkeypatch):
 
 
 def test_retry_on_failure(_mock_openai_client):
-    """LLM 调用失败时应自动重试，最多 3 次。"""
-    # 模拟所有调用都抛出异常
-    _mock_openai_client.chat.completions.create.side_effect = RuntimeError("API Error")
+    """可重试失败自动重试 3 次，耗尽后抛 LLMError。"""
+    _mock_openai_client.chat.completions.create.side_effect = ConnectionError("API Error")
 
-    result = chat(model="test-model", system="sys", user="usr")
+    with pytest.raises(LLMError) as exc_info:
+        chat(model="test-model", system="sys", user="usr")
 
-    # 3 次全部失败，返回空字符串
-    assert result == ""
-    # 确认确实尝试了 3 次
     assert _mock_openai_client.chat.completions.create.call_count == 3
+    assert "ConnectionError" in str(exc_info.value)
+    usage = usage_tracker.get_usage()
+    assert usage["calls"] == 0
+    assert usage["failed_calls"] == 1
 
 
 def test_retry_succeeds_on_third_attempt(_mock_openai_client):
@@ -85,8 +86,8 @@ def test_retry_succeeds_on_third_attempt(_mock_openai_client):
 
     # 前 2 次抛异常，第 3 次返回正常结果
     _mock_openai_client.chat.completions.create.side_effect = [
-        RuntimeError("第1次失败"),
-        RuntimeError("第2次失败"),
+        ConnectionError("第1次失败"),
+        TimeoutError("第2次失败"),
         mock_resp,
     ]
 
@@ -99,24 +100,49 @@ def test_retry_succeeds_on_third_attempt(_mock_openai_client):
     # 用量追踪器应只记录成功的那次调用
     usage = usage_tracker.get_usage()
     assert usage["calls"] == 1
+    assert usage["failed_calls"] == 0
     assert usage["input_tokens"] == 15
     assert usage["output_tokens"] == 25
 
 
-def test_all_retries_exhausted_returns_empty(_mock_openai_client):
-    """3 次全部失败后应返回空字符串。"""
+def test_all_retries_exhausted_raises(_mock_openai_client):
+    """3 次全部失败后抛 LLMError，不返回空字符串。"""
     _mock_openai_client.chat.completions.create.side_effect = ConnectionError("网络不可达")
 
-    result = chat(model="test-model", system="sys", user="usr")
+    with pytest.raises(LLMError):
+        chat(model="test-model", system="sys", user="usr")
 
-    assert result == ""
     assert _mock_openai_client.chat.completions.create.call_count == 3
 
     # 全部失败，不应记录任何用量
     usage = usage_tracker.get_usage()
     assert usage["calls"] == 0
+    assert usage["failed_calls"] == 1
     assert usage["input_tokens"] == 0
     assert usage["output_tokens"] == 0
+
+
+def test_non_retryable_400_fails_immediately(_mock_openai_client):
+    """400 InvalidSubscription 不应重试，错误信息只保留安全摘要。"""
+    class BadRequest(Exception):
+        status_code = 400
+        body = {"error": {"code": "InvalidSubscription"}}
+
+    _mock_openai_client.chat.completions.create.side_effect = BadRequest("secret-key-should-not-leak")
+
+    with pytest.raises(LLMError) as exc_info:
+        chat(model="test-model", system="sys", user="usr")
+
+    assert _mock_openai_client.chat.completions.create.call_count == 1
+    err = exc_info.value
+    assert err.status_code == 400
+    assert err.error_code == "InvalidSubscription"
+    assert err.retryable is False
+    assert "HTTP 400" in str(err) and "InvalidSubscription" in str(err)
+    assert "secret-key-should-not-leak" not in str(err)
+    usage = usage_tracker.get_usage()
+    assert usage["failed_calls"] == 1
+    assert usage["calls"] == 0
 
 
 # ── 测试：LLMUsageTracker 线程安全性 ──

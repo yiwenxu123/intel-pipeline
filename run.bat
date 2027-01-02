@@ -30,8 +30,7 @@ if "%CMD%"=="report" (
     goto :end
 )
 if "%CMD%"=="pipe" (
-    python -m engine.cli -d %DOMAIN% pipe
-    python -m engine.cli -d %DOMAIN% export-intel
+    python -m engine.ops.job_runner pipe --domain %DOMAIN%
     goto :end
 )
 if "%CMD%"=="nightly" (
@@ -48,17 +47,19 @@ if "%CMD%"=="noon" (
 REM hourly: 每小时错峰流水线（fetch -> filter -> export），保证 fetch 一定先于 filter 完成
 REM 配合 WeRSS 每整点采集（约 40s 跑完），本任务在 :20 触发
 if "%CMD%"=="hourly" (
-    python -m engine.cli -d %DOMAIN% fetch --max-workers 4
-    python -m engine.cli -d %DOMAIN% filter
-    python -m engine.cli -d %DOMAIN% export-intel
+    python -m engine.ops.job_runner hourly --domain %DOMAIN%
     goto :end
 )
 if "%CMD%"=="freshness" (
-    python -m engine.cli -d %DOMAIN% ops freshness-check --max-age-hours 8 --notify
+    python -m engine.ops.job_runner freshness --domain %DOMAIN%
     goto :end
 )
 if "%CMD%"=="evolve" (
-    python -m engine.cli -d %DOMAIN% evolve all
+    python -m engine.ops.job_runner evolve --domain %DOMAIN%
+    goto :end
+ )
+ if "%CMD%"=="backup" (
+    python -m engine.ops.job_runner backup --domain %DOMAIN%
     goto :end
 )
 if "%CMD%"=="api" (
@@ -70,5 +71,6 @@ if "%CMD%"=="dashboard" (
     goto :end
 )
 
-echo Commands: fetch ^| filter ^| report ^| pipe ^| nightly ^| noon ^| hourly ^| freshness ^| evolve ^| api ^| dashboard ^| export-intel
+echo Commands: fetch ^| filter ^| report ^| pipe ^| nightly ^| noon ^| hourly ^| freshness ^| evolve ^| backup ^| api ^| dashboard ^| export-intel
 :end
+exit /b %ERRORLEVEL%

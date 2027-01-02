@@ -79,7 +79,7 @@ def fetch_all(domain: DomainConfig, store: Store, max_workers: int = 4) -> Fetch
             try:
                 items, kw_count = future.result()
             except Exception:
-                logger.warning(f"信源采集超时，已跳过")
+                logger.warning("信源采集超时，已跳过")
                 continue
             all_raw.extend(items)
             keywords_filter_count += kw_count

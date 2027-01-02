@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 WORKER_VERSION = "1.0.0"
@@ -124,8 +124,9 @@ def run_cli_step(domain: str, step: str, max_workers: int = 4, timeout: int = 18
 def read_selected_items(domain: str, days: int = 2, min_score: float = 5.5, limit: int = 50) -> list[dict[str, Any]]:
     """从 intel-pipeline SQLite Store 读取精选条目（只读查询，不写 intel-data.json，不触发文件监听）。"""
     from engine.store import Store  # 懒加载：单测传输层时无需安装依赖
+    from engine.timeutil import business_today
 
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
+    cutoff = (business_today() - timedelta(days=max(1, int(days)))).isoformat()
     with Store() as store:
         rows = store.get_selected(domain, published_since=cutoff, take=max(1, min(200, int(limit))), min_score=float(min_score))
     return list(rows or [])
@@ -236,7 +237,6 @@ def run_custom_executor_cmd(cmd: str, params: dict[str, Any], timeout: int = 180
 
     这允许项目在不修改 Python 代码的前提下扩展其它任务处理脚本；stdout 若混有日志，会从最后一个完整 JSON 对象行解析。
     """
-    import shlex
 
     proc = subprocess.run(cmd, input=json.dumps(params, ensure_ascii=False), shell=True, capture_output=True, text=True, timeout=timeout, check=False)
     if proc.returncode != 0:
@@ -440,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.once:
         result = worker.run_once()
         print(json.dumps(result, ensure_ascii=False), flush=True)
-        return 0 if not result["errors"] else 1
+        return 0 if not result["errors"] and not result["failed"] else 1
     worker.run_forever()
     return 0
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from engine.models import RawItem, ScoredItem
+from engine.models import RawItem
 
 
 def _make_raw(url="https://example.com/1"):
@@ -31,7 +31,8 @@ def test_save_daily_snapshot_and_narrative(store):
 
 
 def test_llm_usage_cost_estimate(store):
-    store.save_llm_usage("test-domain", 2, 1_000_000, 500_000, 10.0, 5)
+    store.save_llm_usage("test-domain", 2, 1_000_000, 500_000, 10.0, 5, failed_calls=3)
     usage = store.get_llm_usage("test-domain", days=30)
+    assert usage["total_failed_calls"] == 3
     assert usage["estimated_cost_cny"] > 0
     assert usage["daily"][0]["cost_cny"] > 0

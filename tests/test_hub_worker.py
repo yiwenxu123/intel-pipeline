@@ -215,5 +215,24 @@ class HubWorkerOutboundTest(unittest.TestCase):
         self.assertEqual(res["items"][0]["title"], "外部扩展信号")
 
 
+def test_main_once_returns_nonzero_when_task_failed(monkeypatch):
+    import engine.hub_worker as hw
+
+    monkeypatch.setattr(
+        hw.HubWorker, "run_once",
+        lambda self: {"pulled": 1, "completed": 0, "failed": 1, "reported": 1, "errors": []},
+    )
+    assert hw.main(["--once"]) == 1
+
+
+def test_main_once_returns_zero_on_clean_run(monkeypatch):
+    import engine.hub_worker as hw
+
+    monkeypatch.setattr(
+        hw.HubWorker, "run_once",
+        lambda self: {"pulled": 0, "completed": 0, "failed": 0, "reported": 0, "errors": []},
+    )
+    assert hw.main(["--once"]) == 0
+
 if __name__ == "__main__":
     unittest.main()

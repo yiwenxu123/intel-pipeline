@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 
 from engine.config import settings
 from engine.store import Store
+from engine.timeutil import business_now, business_today
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ def export_intel_data(
     消费方按 url/title 幂等去重，重叠窗口重复导出安全（只会 skipped）。
     project_id/account_id 为空时保持旧版单项目行为；多项目场景由调用方显式传入。
     """
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    cutoff = (business_today() - timedelta(days=days)).isoformat()
     tier_map, name_map = _source_maps(domain_name)
 
     with Store() as store:
@@ -116,11 +117,11 @@ def export_intel_data(
 
     payload = {
         "schema_version": SCHEMA_VERSION,
-        "date": datetime.now().strftime("%Y-%m-%d"),
+        "date": business_today().isoformat(),
         "domain": domain_name,
         "project_id": project_id,
         "account_id": account_id,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": business_now().astimezone(timezone.utc).isoformat(timespec="seconds"),
         "window_days": days,
         "min_score": min_score,
         "count": len(items),
