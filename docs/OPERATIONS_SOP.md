@@ -8,7 +8,7 @@
 |---|---|
 | 项目目录 | `C:/Users/<WIN_USER>/Projects/intel-pipeline`（以实际部署为准） |
 | 领域 / API | `elderly-care`，`0.0.0.0:8900`（写接口需要 `INTEL_API_TOKEN`） |
-| 入口 | Windows 任务计划程序 → `run-job.bat <job>` → `python -m engine.ops.job_runner <job>` |
+| 入口 | Windows 任务计划程序 → `run.bat <job>` → `python -m engine.ops.job_runner <job>`（`run-job.bat` 为等价直接入口，可手工调用） |
 | 数据库 | `data/intel-elderly-care.db`（SQLite WAL） |
 | 导出 | `data/intel-data.json`（仅成功链路更新） |
 | 日志 | `data/logs/jobs/<job>-<时间>.log` 与 `<job>-latest.json`；API：`data/api.log` |

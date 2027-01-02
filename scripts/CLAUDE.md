@@ -6,7 +6,7 @@
 
 | 脚本 | 用途 |
 |---|---|
-| `run-job.bat`（根目录） | 计划任务入口：激活 `.venv` 后调用 `python -m engine.ops.job_runner <job>`，传回真实退出码 |
+| `run-job.bat`（根目录） | 等价直接入口：激活 `.venv` 后调用 `python -m engine.ops.job_runner <job>`，传回真实退出码（计划任务实际经 `run.bat` 委托同一 runner） |
 | `install-scheduler.bat` | 重建 Windows 计划任务（需管理员；先备份旧任务 XML，执行后核对 S4U/运行账户） |
 | `win-api.bat` | 开机任务启动 API，输出重定向到 `data/api.log` |
 | `run.bat`（根目录） | 手工入口；`hourly`/`pipe`/`freshness`/`evolve`/`backup` 委托 job runner |

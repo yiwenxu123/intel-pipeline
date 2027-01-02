@@ -55,7 +55,7 @@ copy .env.example .env
 run.bat pipe
 ```
 
-Windows 生产由任务计划程序调用统一执行器：`run-job.bat hourly|pipe|freshness|evolve|backup`。
+Windows 生产由任务计划程序调用 `run.bat hourly|pipe|freshness|evolve|backup`，它委托统一执行器 `engine.ops.job_runner`（`run-job.bat` 为等价的直接入口，可手工使用）。
 任务表、日志位置、告警与数据恢复步骤见 [docs/OPERATIONS_SOP.md](docs/OPERATIONS_SOP.md)。
 
 ## 命令

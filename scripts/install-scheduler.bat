@@ -5,12 +5,12 @@ REM 若任务使用 S4U / 指定运行账户，请在“任务计划程序”中
 
 setlocal
 for %%I in ("%~dp0..") do set "PROJECT_DIR=%%~fI"
-set "RUNJOB=%PROJECT_DIR%\run-job.bat"
+set "RUN=%PROJECT_DIR%\run.bat"
 set "API_BAT=%PROJECT_DIR%\scripts\win-api.bat"
 set "ALLOWED_REMOTES=LocalSubnet"
 
 echo 项目目录: %PROJECT_DIR%
-echo 运行入口: %RUNJOB%
+echo 运行入口: %RUN%（委托 engine.ops.job_runner；run-job.bat 为等价直接入口）
 echo.
 
 REM ── 删除已废弃的旧任务（若存在）──
@@ -19,13 +19,13 @@ for %%T in ("IntelPipeline-Fetch-00" "IntelPipeline-Filter" "IntelPipeline-NoonF
 )
 
 REM ── 采集 / 筛选 / 导出 ──
-schtasks /create /tn "IntelPipeline-Hourly" /sc hourly /st 00:20 /tr "%RUNJOB% hourly" /rl limited /f >nul && echo [OK] 每小时 :20 执行 hourly (fetch-filter-export)
-schtasks /create /tn "IntelPipeline-Daily" /sc daily /st 01:00 /tr "%RUNJOB% pipe" /rl limited /f >nul && echo [OK] 每天 01:00 执行 pipe (含日报与导出)
+schtasks /create /tn "IntelPipeline-Hourly" /sc hourly /st 00:20 /tr "%RUN% hourly" /rl limited /f >nul && echo [OK] 每小时 :20 执行 hourly (fetch-filter-export)
+schtasks /create /tn "IntelPipeline-Daily" /sc daily /st 01:00 /tr "%RUN% pipe" /rl limited /f >nul && echo [OK] 每天 01:00 执行 pipe (含日报与导出)
 
 REM ── 健康检查 / 备份 / 进化 ──
-schtasks /create /tn "IntelPipeline-Freshness" /sc daily /st 08:00 /tr "%RUNJOB% freshness" /rl limited /f >nul && echo [OK] 每天 08:00 健康检查
-schtasks /create /tn "IntelPipeline-Backup" /sc daily /st 02:30 /tr "%RUNJOB% backup" /rl limited /f >nul && echo [OK] 每天 02:30 数据库备份
-schtasks /create /tn "IntelPipeline-Evolve" /sc weekly /d MON /st 02:00 /tr "%RUNJOB% evolve" /rl limited /f >nul && echo [OK] 每周一 02:00 进化分析
+schtasks /create /tn "IntelPipeline-Freshness" /sc daily /st 08:00 /tr "%RUN% freshness" /rl limited /f >nul && echo [OK] 每天 08:00 健康检查
+schtasks /create /tn "IntelPipeline-Backup" /sc daily /st 02:30 /tr "%RUN% backup" /rl limited /f >nul && echo [OK] 每天 02:30 数据库备份
+schtasks /create /tn "IntelPipeline-Evolve" /sc weekly /d MON /st 02:00 /tr "%RUN% evolve" /rl limited /f >nul && echo [OK] 每周一 02:00 进化分析
 
 REM ── API 守护（开机自启 SYSTEM 免登录）──
 schtasks /create /tn "IntelPipeline-API-Boot" /sc onstart /delay 0000:15 /ru SYSTEM /tr "%API_BAT%" /f >nul && echo [OK] 开机自启 API（SYSTEM，延迟 15s，日志 data\api.log） || echo [失败] 注册 API-Boot 需要管理员权限

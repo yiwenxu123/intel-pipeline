@@ -122,7 +122,7 @@ python -m engine.cli -d elderly-care evolve all
 pytest tests/ -v
 ```
 
-Windows 生产（由任务计划程序调用，见 `docs/OPERATIONS_SOP.md`）：
+Windows 生产（任务计划程序调用 `run.bat <job>`，其内委托 `engine.ops.job_runner`；`run-job.bat <job>` 为等价直接入口。见 `docs/OPERATIONS_SOP.md`）：
 
 ```batch
 run-job.bat hourly      REM fetch -> filter -> export-intel，失败即停
@@ -173,7 +173,7 @@ run-job.bat backup      REM SQLite 在线备份 + 完整性校验
  - **评分失败即停**：`chat()` 失败抛 `LLMError`，无效/缺失结果抛 `LLMResponseError`；不写 5.0/uncategorized 占位分；最近状态存 `scoring_state`
  - **业务日期**：日报、通知、今日统计按 `INTEL_TIMEZONE`；`published_date` 过滤按业务日 UTC 区间，不再使用 UTC “昨日”与本地文件名混用
  - **运维安全**：写接口必须配置 `INTEL_API_TOKEN`；自动降级默认只记录候选；运行状态写入 DB 而非自动改写 `sources.yaml`
- - **调度**：Windows 任务计划统一调用 `run-job.bat` → `engine.ops.job_runner`，每一步写日志并传播非零退出码；当前 API 端口统一为 8900
+- **调度**：Windows 任务计划调用 `run.bat <job>` → `engine.ops.job_runner`（`run-job.bat` 为等价直接入口），每一步写日志并传播非零退出码；当前 API 端口统一为 8900
 
 ## API 端点
 
