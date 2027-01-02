@@ -592,6 +592,7 @@ sources:
   lang: zh
   keywords_filter: true
   tags: [热点, 问答]
+  enabled: false    # 2026-11-07 自动降级结果；2027-01-02 人工确认保持禁用
 
 - id: kr36_rsshub
   name: 36氪

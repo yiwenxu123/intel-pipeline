@@ -69,4 +69,5 @@ domains/
 ## 变更记录 (Changelog)
 
 - **2026-06-11**：修正信源/分类计数；china-africa 已具备 keywords.yaml 与 freshness_days
+- **2027-01-02**：docs 同步生产口径（Windows 任务计划/8900；auto-degrade 默认只记录候选）
 - **2026-06-10**：init-architect 初始化；标注 web/index.html 缺口

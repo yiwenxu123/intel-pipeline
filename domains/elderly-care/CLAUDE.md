@@ -41,8 +41,8 @@
 
 ## 调度与端口
 
-- **Scheduler**：8:00 采集+推送，20:00 仅采集（`scripts/scheduler.py`）
-- **API 端口**：8901（`scripts/start.sh`）
+- **调度**：Windows 任务计划 → `run-job.bat hourly|pipe|freshness|evolve|backup`（统一 `engine.ops.job_runner`）；见 [OPERATIONS_SOP](../../docs/OPERATIONS_SOP.md)
+- **API 端口**：`0.0.0.0:8900`（写接口需要 `INTEL_API_TOKEN`）
 - **数据库**：`data/intel-elderly-care.db`
 
 ## 运行示例
