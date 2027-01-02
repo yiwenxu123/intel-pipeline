@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     # API 写操作 Token（留空则不校验 POST，仅建议内网使用）
     api_token: str = ""
 
-    model_config = {"env_file": ".env", "env_prefix": "INTEL_"}
+    model_config = {"env_file": ".env", "env_prefix": "INTEL_", "extra": "ignore"}
 
     def model_post_init(self, __context):
         if not self.db_path:
