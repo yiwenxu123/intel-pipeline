@@ -116,7 +116,13 @@ def run_cli_step(domain: str, step: str, max_workers: int = 4, timeout: int = 18
     cmd = [sys.executable, "-m", "engine.cli", "-d", domain, step]
     if step == "fetch":
         cmd += ["--max-workers", str(max(1, min(16, int(max_workers))))]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    env = os.environ.copy()
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, check=False, env=env,
+    )
     log_tail = (proc.stdout or "")[-1500:] + ("\n" + (proc.stderr or "")[-1500:] if proc.stderr else "")
     return {"step": step, "exitCode": proc.returncode, "logTail": log_tail[-2500:]}
 
@@ -238,7 +244,11 @@ def run_custom_executor_cmd(cmd: str, params: dict[str, Any], timeout: int = 180
     这允许项目在不修改 Python 代码的前提下扩展其它任务处理脚本；stdout 若混有日志，会从最后一个完整 JSON 对象行解析。
     """
 
-    proc = subprocess.run(cmd, input=json.dumps(params, ensure_ascii=False), shell=True, capture_output=True, text=True, timeout=timeout, check=False)
+    proc = subprocess.run(
+        cmd, input=json.dumps(params, ensure_ascii=False), shell=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, check=False,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"自定义执行命令退出码 {proc.returncode}：{(proc.stderr or proc.stdout or '')[-300:]}")
     out = (proc.stdout or "").strip()

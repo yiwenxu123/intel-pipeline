@@ -234,5 +234,24 @@ def test_main_once_returns_zero_on_clean_run(monkeypatch):
     )
     assert hw.main(["--once"]) == 0
 
+
+def test_run_cli_step_uses_utf8_decode(monkeypatch):
+    import engine.hub_worker as hw
+    from types import SimpleNamespace
+
+    captured = {}
+    def fake_run(cmd, **kwargs):
+        captured['cmd'] = cmd
+        captured['kwargs'] = kwargs
+        return SimpleNamespace(returncode=0, stdout='采集完成 ✅ 新增 1 条', stderr='')
+
+    monkeypatch.setattr(hw.subprocess, 'run', fake_run)
+    result = hw.run_cli_step('elderly-care', 'fetch', max_workers=4, timeout=30)
+    assert result['exitCode'] == 0
+    assert '采集完成' in result['logTail']
+    assert captured['kwargs']['encoding'] == 'utf-8'
+    assert captured['kwargs']['errors'] == 'replace'
+    assert captured['kwargs']['env']['PYTHONIOENCODING'] == 'utf-8'
+
 if __name__ == "__main__":
     unittest.main()
