@@ -62,7 +62,8 @@ run-job.bat evolve
 - 批量响应缺失或无效时逐条重试；仍不完整则抛 `LLMResponseError`，**整次筛选不写任何占位评分**，命令非 0 退出。
 - 每次评分尝试把状态写入 `scoring_state`（`ok` / `empty` / `failed`）；`llm_usage` 记录成功与 `failed_calls`。
 - 简报字段失败按条降级并记录 `briefing_failures`，不阻断已成功评分。
-- 生产模型需与金标评测模型一致（当前生产为 Ark AgentPlan `deepseek-v4.1-flash`；若更换 provider/model，先用 `scripts/eval_gold.py` 复跑评测）。
+- 生产模型需与金标评测模型一致。2027-01-02 起，Ark AgentPlan 订阅失效（400 InvalidSubscription），生产改用腾讯 Magpie 的 OpenAI 兼容路由组 `group/cheap-first`（显示名 ds-flash；`INTEL_LLM_BASE_URL=http://10.144.144.2:3425/v1`）。holdout 50 条：P81.2% / R86.7% / F1 83.9% / Top20 70%（Ark 基线 82.4/93.3/87.5/75），详见 [评测记录](./MAGPIE_DS_FLASH_EVAL_2027-01-02.md)。若更换 provider/model，先用 `scripts/eval_gold.py` 复跑 holdout 再切换。
+- 注意 Magpie 上 `group/ds-flash` 是另一个 “ds-Flash少量” 分组，生产使用的是 `group/cheap-first`。
 - 自动降级 `INTEL_AUTO_DEGRADE_ENABLED` 默认 `false`：只记录 `source_metrics` 与候选警告，不改写 `sources.yaml`；如需降级必须人工确认。
 
 ## 6. 备份与数据恢复

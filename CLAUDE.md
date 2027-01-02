@@ -36,7 +36,7 @@ sources.yaml → [Fetcher] → SQLite(raw_items) → [LLM Filter] → SQLite(sco
 |---|---|
 | 语言 | Python 3.11+ |
 | 存储 | SQLite（WAL 模式，每领域独立 DB） |
-| LLM | OpenAI 兼容 API（MiMo / GPT 等） |
+| LLM | OpenAI 兼容 API（当前生产：腾讯 Magpie 路由组 `group/cheap-first` / ds-flash；备用：Ark AgentPlan） |
 | Web | FastAPI + Uvicorn |
 | CLI | Click + Rich |
 | 采集 | httpx, feedparser, BeautifulSoup4 |
